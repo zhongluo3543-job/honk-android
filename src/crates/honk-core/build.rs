@@ -312,6 +312,35 @@ fn embed_ebpf_object() {
             .any(|src_mtime| src_mtime > obj_mtime)
     }
 
+    // Content fingerprints close the cache-restore timestamp gap: a restored
+    // object can have a newer mtime than changed inputs, so mtime checks alone
+    // are not sufficient for separately-built eBPF artifacts.
+    fn input_fingerprint(paths: &[PathBuf]) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+
+        let mut files = Vec::new();
+        let mut pending = paths.to_vec();
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).ok()? {
+                    pending.push(entry.ok()?.path());
+                }
+            } else if path.is_file() {
+                files.push(path);
+            } else {
+                return None;
+            }
+        }
+        files.sort();
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for file in files {
+            file.hash(&mut hasher);
+            std::fs::read(file).ok()?.hash(&mut hasher);
+        }
+        Some(format!("{:016x}", hasher.finish()))
+    }
+
     let candidates = [
         ebpf_target.clone(),
         manifest_dir.join("../../target/honk-core.o"),
@@ -339,13 +368,23 @@ fn embed_ebpf_object() {
     for source in &src_dirs {
         println!("cargo:rerun-if-changed={}", source.display());
     }
+    let fingerprint_paths = build_inputs
+        .iter()
+        .chain(src_dirs.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let expected_stamp = format!(
+        "{channel}\\n{}",
+        input_fingerprint(&fingerprint_paths).unwrap_or_else(|| "unavailable".to_string())
+    );
 
     let obj = match obj {
         Some(p)
             if object_has_btf(&p)
-                // A restored object may have a newer mtime than the changed pin.
+                // Include content, not just mtimes, because restored build caches
+                // may preserve an object timestamp newer than modified sources.
                 && std::fs::read_to_string(p.with_extension("toolchain"))
-                    .is_ok_and(|built_channel| built_channel == channel)
+                    .is_ok_and(|built_stamp| built_stamp == expected_stamp)
                 && !object_stale(
                     &p.with_extension("toolchain"),
                     &[manifest_dir.join("build.rs").as_path()],
@@ -424,8 +463,8 @@ fn embed_ebpf_object() {
                     ebpf_target.display()
                 );
             }
-            std::fs::write(ebpf_target.with_extension("toolchain"), channel)
-                .expect("failed to record eBPF object toolchain");
+            std::fs::write(ebpf_target.with_extension("toolchain"), &expected_stamp)
+                .expect("failed to record eBPF object input fingerprint");
             println!("cargo:rerun-if-changed={}", ebpf_target.display());
             ebpf_target
         }
