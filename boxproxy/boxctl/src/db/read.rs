@@ -243,7 +243,28 @@ pub(super) fn read_wifi_trigger_rules(conn: &Connection) -> Result<WifiTriggerRu
         |_| Ok(()),
     ).is_ok();
     if !has_new_rules {
-        return Ok(WifiTriggerRules::default());
+        // One-time compatibility mapping for databases created by the former
+        // two-action Wi-Fi UI. Its single match list is carried into the
+        // selected connect/disconnect action groups; blacklist/whitelist
+        // interpretation is intentionally not retained in the new model.
+        let legacy = read_wifi_settings(conn)?;
+        let ssids = if legacy.enable_ssid_matching {
+            read_network_match_list(conn, "network_match_ssids", "ssid", "wifi_match_ssids")?
+        } else { Vec::new() };
+        let bssids = if legacy.enable_ssid_matching {
+            read_network_match_list(conn, "network_match_bssids", "bssid", "wifi_match_bssids")?
+        } else { Vec::new() };
+        let rule = |action: &str, expected: &str| WifiTriggerRule {
+            enabled: action == expected,
+            ssids: ssids.clone(),
+            bssids: bssids.clone(),
+        };
+        return Ok(WifiTriggerRules {
+            connect_start: rule(&legacy.on_connect_action, "start"),
+            connect_stop: rule(&legacy.on_connect_action, "stop"),
+            disconnect_start: rule(&legacy.on_disconnect_action, "start"),
+            disconnect_stop: rule(&legacy.on_disconnect_action, "stop"),
+        });
     }
 
     Ok(WifiTriggerRules {
