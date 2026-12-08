@@ -220,6 +220,9 @@ pub(super) fn start_service_if_needed(config: &Config, runner: &Runner) -> Resul
     }
 
     control::up_from_monitor(config, runner)?;
+    if !service::is_running(config, runner) {
+        return Err("Honk start operation returned without a running core".to_string());
+    }
     Ok(ServiceAction::Started)
 }
 
