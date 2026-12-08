@@ -251,6 +251,10 @@ pub(super) fn wifi_policy_action(config: &Config, observation: &WifiObservation)
     let start_matches = start_rule.enabled && wifi_rule_matches(start_rule, observation);
     let stop_matches = stop_rule.enabled && wifi_rule_matches(stop_rule, observation);
 
+    resolve_wifi_rule_action(start_matches, stop_matches)
+}
+
+fn resolve_wifi_rule_action(start_matches: bool, stop_matches: bool) -> Option<bool> {
     // Stop always wins when both actions match the same network transition.
     if stop_matches {
         Some(false)
@@ -290,4 +294,54 @@ pub(super) fn policy_arg(enabled: bool) -> logger::LogArg {
 
 pub(super) fn action_arg(action: ServiceAction) -> logger::LogArg {
     logger::wifi_action_arg("action", action.log_id())
+}
+
+
+#[cfg(test)]
+mod wifi_trigger_rule_tests {
+    use super::*;
+
+    fn observation() -> WifiObservation {
+        WifiObservation {
+            connected: true,
+            ssid: "test".to_string(),
+            bssid: "aa:bb:cc:dd:ee:ff".to_string(),
+            iface: "wlan0".to_string(),
+            ip: Some("192.168.1.10".to_string()),
+        }
+    }
+
+    #[test]
+    fn stop_wins_when_both_actions_match() {
+        assert_eq!(resolve_wifi_rule_action(true, true), Some(false));
+    }
+
+    #[test]
+    fn a_single_matching_action_is_applied() {
+        assert_eq!(resolve_wifi_rule_action(true, false), Some(true));
+        assert_eq!(resolve_wifi_rule_action(false, true), Some(false));
+        assert_eq!(resolve_wifi_rule_action(false, false), None);
+    }
+
+    #[test]
+    fn empty_rule_lists_match_any_wifi() {
+        let rule = crate::db::WifiTriggerRule {
+            enabled: true,
+            ssids: Vec::new(),
+            bssids: Vec::new(),
+        };
+        assert!(wifi_rule_matches(&rule, &observation()));
+    }
+
+    #[test]
+    fn ssid_and_bssid_constraints_are_combined_with_and() {
+        let mut rule = crate::db::WifiTriggerRule {
+            enabled: true,
+            ssids: vec!["test".to_string()],
+            bssids: vec!["AA:BB:CC:DD:EE:FF".to_string()],
+        };
+        assert!(wifi_rule_matches(&rule, &observation()));
+        rule.bssids[0] = "00:00:00:00:00:00".to_string();
+        assert!(!wifi_rule_matches(&rule, &observation()));
+    }
 }
