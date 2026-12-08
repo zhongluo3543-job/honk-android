@@ -48,6 +48,8 @@ pub struct RuntimeData {
     pub wifi_network_control_enabled: bool,
     pub wifi_use_on_disconnect: bool,
     pub wifi_use_on_connect: bool,
+    pub wifi_on_disconnect_action: String,
+    pub wifi_on_connect_action: String,
     pub wifi_enable_ssid_matching: bool,
     pub wifi_enable_log: bool,
     pub wifi_list_mode: String,
@@ -78,6 +80,8 @@ pub fn load_runtime_data(db_path: &Path) -> Result<RuntimeData> {
     profile.wifi_network_control_enabled = wifi_settings.network_control_enabled;
     profile.wifi_use_on_disconnect = wifi_settings.use_on_wifi_disconnect;
     profile.wifi_use_on_connect = wifi_settings.use_on_wifi_connect;
+    profile.wifi_on_disconnect_action = wifi_settings.on_disconnect_action;
+    profile.wifi_on_connect_action = wifi_settings.on_connect_action;
     profile.wifi_enable_ssid_matching = wifi_settings.enable_ssid_matching;
     profile.wifi_enable_log = wifi_settings.enable_network_control_log;
     profile.wifi_list_mode = wifi_settings.list_mode;
