@@ -237,7 +237,7 @@ pub(super) fn wifi_policy_action(config: &Config, observation: &WifiObservation)
     if !observation.connected { return Some(true); }
 
     if !config.wifi_enable_ssid_matching {
-        return true;
+        return Some(true);
     }
 
     let matched = if !config.wifi_bssids.is_empty() && observation.bssid != "unknown" {
