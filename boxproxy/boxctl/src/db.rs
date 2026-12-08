@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::Path;
 mod read;
 mod schema;
-use read::*;
+pub use read::*;
 use schema::*;
 
 #[derive(Clone, Debug)]
