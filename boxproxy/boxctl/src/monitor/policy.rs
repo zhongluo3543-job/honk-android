@@ -28,34 +28,22 @@ pub(super) fn apply_network_control_policy(
         }
     }
 
-    let should_enable = should_enable_service(config, &observation);
-    let action = if should_enable {
-        start_service_if_needed(config, runner)
-    } else {
-        stop_service_if_needed(config, runner)
-    };
-
-    match action {
-        Ok(action) => control_log_key(
-            config,
-            LogKey::WifiPolicyApplied,
-            &[
-                observation_arg(&observation),
-                policy_arg(should_enable),
-                action_arg(action),
-            ],
-        ),
-        Err(err) => {
-            control_log_key(
-                config,
-                LogKey::WifiPolicyFailed,
-                &[
-                    observation_arg(&observation),
-                    policy_arg(should_enable),
-                    arg("error", &err),
-                ],
-            );
-            return Err(err);
+    if let Some(should_enable) = wifi_policy_action(config, &observation) {
+        let action = if should_enable {
+            start_service_if_needed(config, runner)
+        } else {
+            stop_service_if_needed(config, runner)
+        };
+        match action {
+            Ok(action) => control_log_key(config, LogKey::WifiPolicyApplied, &[
+                observation_arg(&observation), policy_arg(should_enable), action_arg(action),
+            ]),
+            Err(err) => {
+                control_log_key(config, LogKey::WifiPolicyFailed, &[
+                    observation_arg(&observation), policy_arg(should_enable), arg("error", &err),
+                ]);
+                return Err(err);
+            }
         }
     }
 
@@ -242,14 +230,11 @@ pub(super) fn refresh_local_ip_rules_if_running(config: &Config, runner: &Runner
     })
 }
 
-pub(super) fn should_enable_service(config: &Config, observation: &WifiObservation) -> bool {
-    if !observation.connected {
-        return config.wifi_use_on_disconnect;
-    }
-
-    if !config.wifi_use_on_connect {
-        return false;
-    }
+pub(super) fn wifi_policy_action(config: &Config, observation: &WifiObservation) -> Option<bool> {
+    let action = if observation.connected { &config.wifi_on_connect_action } else { &config.wifi_on_disconnect_action };
+    if action == "noop" { return None; }
+    if action == "stop" { return Some(false); }
+    if !observation.connected { return Some(true); }
 
     if !config.wifi_enable_ssid_matching {
         return true;
@@ -263,11 +248,12 @@ pub(super) fn should_enable_service(config: &Config, observation: &WifiObservati
         false
     };
 
-    if matched {
+    let enabled = if matched {
         config.wifi_list_mode == "whitelist"
     } else {
         config.wifi_list_mode != "whitelist"
-    }
+    };
+    Some(enabled)
 }
 
 pub(super) fn observation_arg(observation: &WifiObservation) -> logger::LogArg {
