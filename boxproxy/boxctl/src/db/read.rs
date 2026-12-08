@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::HashSet;
+use rusqlite::OptionalExtension;
 
 #[derive(Clone, Debug)]
 pub struct WifiTriggerRule {
@@ -135,6 +136,7 @@ pub(super) fn load_profile(conn: &Connection) -> Result<RuntimeData> {
                     wifi_list_mode: "blacklist".to_string(),
                     wifi_ssids: Vec::new(),
                     wifi_bssids: Vec::new(),
+                    wifi_trigger_rules: WifiTriggerRules::default(),
                     hotspot_ap_interfaces: Vec::new(),
                     blocked_interfaces: Vec::new(),
                     mac_filter: false,
