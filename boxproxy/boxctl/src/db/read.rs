@@ -5,6 +5,8 @@ pub(super) struct WifiSettings {
     pub(super) network_control_enabled: bool,
     pub(super) use_on_wifi_disconnect: bool,
     pub(super) use_on_wifi_connect: bool,
+    pub(super) on_disconnect_action: String,
+    pub(super) on_connect_action: String,
     pub(super) enable_ssid_matching: bool,
     pub(super) enable_network_control_log: bool,
     pub(super) list_mode: String,
@@ -94,6 +96,8 @@ pub(super) fn load_profile(conn: &Connection) -> Result<RuntimeData> {
                     wifi_network_control_enabled: false,
                     wifi_use_on_disconnect: true,
                     wifi_use_on_connect: true,
+                    wifi_on_disconnect_action: "start".to_string(),
+                    wifi_on_connect_action: "start".to_string(),
                     wifi_enable_ssid_matching: false,
                     wifi_enable_log: true,
                     wifi_list_mode: "blacklist".to_string(),
@@ -141,6 +145,10 @@ pub(super) fn read_uid_list(conn: &Connection, table: &str, column: &str) -> Vec
     rows.filter_map(|row| row.ok()).collect()
 }
 
+fn wifi_action(value: i64) -> String {
+    match value { -1 => "noop", 0 => "stop", _ => "start" }.to_string()
+}
+
 pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
     for table in ["network_match_settings", "wifi_match_settings"] {
         let sql = format!(
@@ -169,8 +177,10 @@ pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
         {
             return Ok(WifiSettings {
                 network_control_enabled: network_control_enabled != 0,
-                use_on_wifi_disconnect: use_on_wifi_disconnect != 0,
-                use_on_wifi_connect: use_on_wifi_connect != 0,
+                use_on_wifi_disconnect: use_on_wifi_disconnect == 1,
+                use_on_wifi_connect: use_on_wifi_connect == 1,
+                on_disconnect_action: wifi_action(use_on_wifi_disconnect),
+                on_connect_action: wifi_action(use_on_wifi_connect),
                 enable_ssid_matching: enable_ssid_matching != 0,
                 enable_network_control_log: enable_network_control_log != 0,
                 list_mode,
@@ -181,6 +191,8 @@ pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
         network_control_enabled: false,
         use_on_wifi_disconnect: true,
         use_on_wifi_connect: true,
+        on_disconnect_action: "start".to_string(),
+        on_connect_action: "start".to_string(),
         enable_ssid_matching: false,
         enable_network_control_log: true,
         list_mode: "blacklist".to_string(),
