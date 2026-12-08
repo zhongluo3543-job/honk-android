@@ -163,7 +163,7 @@ pub(super) fn handle_network_change(
     runner: &Runner,
     iface_cache: &mut Option<String>,
 ) -> Result<()> {
-    let observation = current_observation_cached(runner, iface_cache);
+    let mut observation = current_observation_cached(runner, iface_cache);\n    // Android often clears SSID/BSSID before delivering the disconnect event.\n    // Recover the last connected identity so disconnect rules can still match.\n    restore_previous_wifi_identity(live_config, &mut observation);
     let state_changed = !wifi_state_matches(live_config, &observation);
 
     if state_changed {
