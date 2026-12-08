@@ -1,15 +1,19 @@
 use super::*;
 
 pub(super) fn restore_previous_wifi_identity(config: &Config, observation: &mut WifiObservation) {
-    if observation.connected || (observation.ssid != "unknown" && observation.bssid != "unknown") {
+    if observation.connected {
         return;
     }
     let Some(previous) = fs::read_to_string(config.paths.state.join("last_wifi_state")).ok() else {
         return;
     };
     if let Some((ssid, bssid)) = parse_connected_wifi_identity(&previous) {
-        observation.ssid = ssid;
-        observation.bssid = bssid;
+        if observation.ssid == "unknown" {
+            observation.ssid = ssid;
+        }
+        if observation.bssid == "unknown" {
+            observation.bssid = bssid;
+        }
     }
 }
 
