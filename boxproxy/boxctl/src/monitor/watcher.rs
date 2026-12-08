@@ -133,9 +133,23 @@ pub(super) fn spawn_monitor_worker(config: &Config) -> Result<()> {
     let exe = env::current_exe().unwrap_or_else(|_| config.paths.bin.join("boxctl"));
     let token = generate_monitor_token()?;
     let mut command = Command::new(exe);
+    // Reconstruct the exact effective runtime config in the detached worker.
+    // Passing only --db silently dropped the caller's --core/--bin-path/--config
+    // overrides; that made stop appear to work while automatic start validated
+    // or launched a different profile.
     command
+        .arg("--home")
+        .arg(config.paths.home.as_os_str())
         .arg("--db")
         .arg(config.paths.db.as_os_str())
+        .arg("--core")
+        .arg(&config.bin_name)
+        .arg("--bin-path")
+        .arg(config.bin_path.as_os_str())
+        .arg("--config")
+        .arg(config.source_config_path.as_os_str())
+        .arg("--mode")
+        .arg(config.network_mode.as_str())
         .arg("monitor")
         .env(MONITOR_WORKER_ENV, "1")
         .env(MONITOR_TOKEN_ENV, token)
