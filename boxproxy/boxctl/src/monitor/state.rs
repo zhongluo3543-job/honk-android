@@ -78,6 +78,20 @@ mod tests {
             Some(("Home|Office".to_string(), "aa:bb:cc:dd:ee:ff".to_string()))
         );
     }
+
+    #[test]
+    fn previous_snapshot_preserves_ip_for_switch_transition() {
+        assert_eq!(
+            super::parse_connected_wifi_snapshot(
+                "connected=true|ssid=Home|bssid=aa:bb:cc:dd:ee:ff|ip=192.168.1.2"
+            ),
+            Some((
+                "Home".to_string(),
+                "aa:bb:cc:dd:ee:ff".to_string(),
+                Some("192.168.1.2".to_string())
+            ))
+        );
+    }
 }
 
 pub(super) fn save_wifi_state(config: &Config, observation: &WifiObservation) -> Result<()> {

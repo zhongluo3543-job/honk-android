@@ -184,10 +184,7 @@ pub(super) fn handle_network_change(
     // without an intermediate disconnected observation. Synthesize A's
     // disconnect first, then process B's connect so neither rule is skipped.
     let switched_directly = observation.connected
-        && previous.as_ref().map(|(old_ssid, old_bssid, _)| {
-            (old_ssid != &observation.ssid && observation.ssid != "unknown")
-                || (old_bssid != &observation.bssid && observation.bssid != "unknown")
-        }).unwrap_or(false);
+        && previous.as_ref().map(|snapshot| wifi_identity_changed(snapshot, &observation)).unwrap_or(false);
 
     if switched_directly {
         if let Some((ssid, bssid, _)) = previous {
@@ -239,4 +236,43 @@ pub(super) fn load_live_config(config: &Config) -> Config {
         );
         config.clone()
     })
+}
+
+
+fn wifi_identity_changed(previous: &(String, String, Option<String>), current: &WifiObservation) -> bool {
+    (previous.0 != current.ssid && current.ssid != "unknown")
+        || (previous.1 != current.bssid && current.bssid != "unknown")
+}
+
+#[cfg(test)]
+mod wifi_switch_tests {
+    use super::{wifi_identity_changed, WifiObservation};
+
+    fn current(ssid: &str, bssid: &str) -> WifiObservation {
+        WifiObservation {
+            connected: true,
+            ssid: ssid.to_string(),
+            bssid: bssid.to_string(),
+            iface: "wlan0".to_string(),
+            ip: Some("192.168.1.20".to_string()),
+        }
+    }
+
+    #[test]
+    fn detects_direct_ssid_switch() {
+        let previous = ("Home A".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(wifi_identity_changed(&previous, &current("Home B", "bb:bb:bb:bb:bb:bb")));
+    }
+
+    #[test]
+    fn detects_ap_roaming_by_bssid_change() {
+        let previous = ("Home".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(wifi_identity_changed(&previous, &current("Home", "bb:bb:bb:bb:bb:bb")));
+    }
+
+    #[test]
+    fn ignores_same_wifi_identity() {
+        let previous = ("Home".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(!wifi_identity_changed(&previous, &current("Home", "aa:aa:aa:aa:aa:aa")));
+    }
 }
