@@ -1,5 +1,73 @@
 use super::*;
 
+pub(super) fn restore_previous_wifi_identity(config: &Config, observation: &mut WifiObservation) {
+    if observation.connected || (observation.ssid != "unknown" && observation.bssid != "unknown") {
+        return;
+    }
+    let Some(previous) = fs::read_to_string(config.paths.state.join("last_wifi_state")).ok() else {
+        return;
+    };
+    if let Some((ssid, bssid)) = parse_connected_wifi_identity(&previous) {
+        observation.ssid = ssid;
+        observation.bssid = bssid;
+    }
+}
+
+fn parse_connected_wifi_identity(value: &str) -> Option<(String, String)> {
+    let value = value.trim();
+    let (connected, rest) = value.split_once("|ssid=")?;
+    if connected != "connected=true" {
+        return None;
+    }
+    let (ssid, rest) = rest.split_once("|bssid=")?;
+    let (bssid, _) = rest.split_once("|ip=")?;
+    if ssid.is_empty() || ssid == "unknown" || bssid.is_empty() || bssid == "unknown" {
+        return None;
+    }
+    Some((ssid.to_string(), bssid.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_connected_wifi_identity;
+
+    #[test]
+    fn disconnect_restores_identity_from_last_connected_snapshot() {
+        assert_eq!(
+            parse_connected_wifi_identity(
+                "connected=true|ssid=Home WiFi|bssid=aa:bb:cc:dd:ee:ff|ip=192.168.1.2"
+            ),
+            Some(("Home WiFi".to_string(), "aa:bb:cc:dd:ee:ff".to_string()))
+        );
+    }
+
+    #[test]
+    fn does_not_restore_identity_from_disconnected_or_unknown_snapshot() {
+        assert_eq!(
+            parse_connected_wifi_identity(
+                "connected=false|ssid=Home WiFi|bssid=aa:bb:cc:dd:ee:ff|ip="
+            ),
+            None
+        );
+        assert_eq!(
+            parse_connected_wifi_identity(
+                "connected=true|ssid=unknown|bssid=unknown|ip="
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ssid_may_contain_separator_characters() {
+        assert_eq!(
+            parse_connected_wifi_identity(
+                "connected=true|ssid=Home|Office|bssid=aa:bb:cc:dd:ee:ff|ip=192.168.1.2"
+            ),
+            Some(("Home|Office".to_string(), "aa:bb:cc:dd:ee:ff".to_string()))
+        );
+    }
+}
+
 pub(super) fn save_wifi_state(config: &Config, observation: &WifiObservation) -> Result<()> {
     let path = config.paths.state.join("last_wifi_state");
     crate::atomic_file::write_atomic(&path, wifi_state_key(observation).as_bytes(), None)
