@@ -242,29 +242,35 @@ pub(super) fn refresh_local_ip_rules_if_running(config: &Config, runner: &Runner
 }
 
 pub(super) fn wifi_policy_action(config: &Config, observation: &WifiObservation) -> Option<bool> {
-    let action = if observation.connected { &config.wifi_on_connect_action } else { &config.wifi_on_disconnect_action };
-    if action == "noop" { return None; }
-    if action == "stop" { return Some(false); }
-    if !observation.connected { return Some(true); }
+    let (start_rule, stop_rule) = if observation.connected {
+        (&config.wifi_trigger_rules.connect_start, &config.wifi_trigger_rules.connect_stop)
+    } else {
+        (&config.wifi_trigger_rules.disconnect_start, &config.wifi_trigger_rules.disconnect_stop)
+    };
 
-    if !config.wifi_enable_ssid_matching {
-        return Some(true);
+    let start_matches = start_rule.enabled && wifi_rule_matches(start_rule, observation);
+    let stop_matches = stop_rule.enabled && wifi_rule_matches(stop_rule, observation);
+
+    // Stop always wins when both actions match the same network transition.
+    if stop_matches {
+        Some(false)
+    } else if start_matches {
+        Some(true)
+    } else {
+        None
     }
+}
 
-    let matched = if !config.wifi_bssids.is_empty() && observation.bssid != "unknown" {
-        contains_exact(&config.wifi_bssids, &observation.bssid)
-    } else if !config.wifi_ssids.is_empty() {
-        contains_exact(&config.wifi_ssids, &observation.ssid)
-    } else {
-        false
-    };
-
-    let enabled = if matched {
-        config.wifi_list_mode == "whitelist"
-    } else {
-        config.wifi_list_mode != "whitelist"
-    };
-    Some(enabled)
+fn wifi_rule_matches(rule: &crate::db::WifiTriggerRule, observation: &WifiObservation) -> bool {
+    if rule.ssids.is_empty() && rule.bssids.is_empty() {
+        return true;
+    }
+    let ssid_matches = rule.ssids.is_empty() || rule.ssids.iter().any(|ssid| ssid == &observation.ssid);
+    let bssid_matches = rule.bssids.is_empty() || (
+        observation.bssid != "unknown"
+            && rule.bssids.iter().any(|bssid| bssid.eq_ignore_ascii_case(&observation.bssid))
+    );
+    ssid_matches && bssid_matches
 }
 
 pub(super) fn observation_arg(observation: &WifiObservation) -> logger::LogArg {
