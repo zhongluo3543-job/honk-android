@@ -318,11 +318,27 @@ fn embed_ebpf_object() {
     ];
 
     let obj = candidates.iter().find(|p| p.exists()).cloned();
+    // The eBPF object is built by a separate Cargo invocation. Track every
+    // input that can change its output, not only Rust source files: dependency
+    // manifests, the standalone lockfile, and target linker flags all affect
+    // the object even when the source timestamps stay unchanged.
+    let build_inputs = [
+        ebpf_crate.join("Cargo.toml"),
+        ebpf_common_crate.join("Cargo.toml"),
+        ebpf_crate.join("Cargo.lock"),
+        ebpf_crate.join(".cargo/config.toml"),
+        toolchain_file,
+    ];
     let src_dirs = [
         ebpf_crate.join("src"),
         ebpf_common_crate.join("src"),
-        toolchain_file,
     ];
+    for input in &build_inputs {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+    for source in &src_dirs {
+        println!("cargo:rerun-if-changed={}", source.display());
+    }
 
     let obj = match obj {
         Some(p)
@@ -336,7 +352,11 @@ fn embed_ebpf_object() {
                 )
                 && !object_stale(
                     &p,
-                    &src_dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(),
+                    &build_inputs
+                        .iter()
+                        .chain(src_dirs.iter())
+                        .map(|path| path.as_path())
+                        .collect::<Vec<_>>(),
                 ) =>
         {
             println!("cargo:rerun-if-changed={}", p.display());
