@@ -262,9 +262,11 @@ pub(super) fn read_network_match_list(
             }
         }
     }
-    if !values.is_empty() || table_exists(conn, primary_table) {
+    if !values.is_empty() {
         return Ok(values);
     }
+    // A v4 migration can create an empty primary table beside populated legacy
+    // wifi_match_* tables. Fall back until the new table has actual entries.
     read_string_list(conn, legacy_table, "value")
 }
 
