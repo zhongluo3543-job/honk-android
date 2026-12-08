@@ -178,15 +178,45 @@ pub(super) fn handle_network_change(
     iface_cache: &mut Option<String>,
 ) -> Result<()> {
     let mut observation = current_observation_cached(runner, iface_cache);
-    // Android often clears SSID/BSSID before delivering the disconnect event.
-    // Recover the last connected identity so disconnect rules can still match.
-    restore_previous_wifi_identity(live_config, &mut observation);
-    let state_changed = !wifi_state_matches(live_config, &observation);
+    let previous = previous_connected_wifi_snapshot(live_config);
 
-    if state_changed {
+    // Some Android builds report Wi-Fi A -> B as a direct identity change,
+    // without an intermediate disconnected observation. Synthesize A's
+    // disconnect first, then process B's connect so neither rule is skipped.
+    let switched_directly = observation.connected
+        && previous.as_ref().map(|(old_ssid, old_bssid, _)| {
+            (old_ssid != &observation.ssid && observation.ssid != "unknown")
+                || (old_bssid != &observation.bssid && observation.bssid != "unknown")
+        }).unwrap_or(false);
+
+    if switched_directly {
+        if let Some((ssid, bssid, _)) = previous {
+            let disconnected = WifiObservation {
+                connected: false,
+                ssid,
+                bssid,
+                iface: observation.iface.clone(),
+                ip: None,
+            };
+            let result = apply_network_control_policy(live_config, runner, disconnected)?;
+            if result.handled {
+                save_wifi_state(live_config, &result.observation)?;
+            }
+        }
         let result = apply_network_control_policy(live_config, runner, observation)?;
         if result.handled {
             save_wifi_state(live_config, &result.observation)?;
+        }
+    } else {
+        // Android often clears SSID/BSSID before delivering a disconnect event.
+        // Recover the last connected identity so disconnect rules can still match.
+        restore_previous_wifi_identity(live_config, &mut observation);
+        let state_changed = !wifi_state_matches(live_config, &observation);
+        if state_changed {
+            let result = apply_network_control_policy(live_config, runner, observation)?;
+            if result.handled {
+                save_wifi_state(live_config, &result.observation)?;
+            }
         }
     }
 

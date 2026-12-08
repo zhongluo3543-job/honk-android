@@ -18,17 +18,25 @@ pub(super) fn restore_previous_wifi_identity(config: &Config, observation: &mut 
 }
 
 fn parse_connected_wifi_identity(value: &str) -> Option<(String, String)> {
+    let (ssid, bssid, _) = parse_connected_wifi_snapshot(value)?;
+    Some((ssid, bssid))
+}
+
+pub(super) fn previous_connected_wifi_snapshot(config: &Config) -> Option<(String, String, Option<String>)> {
+    let value = fs::read_to_string(config.paths.state.join("last_wifi_state")).ok()?;
+    parse_connected_wifi_snapshot(&value)
+}
+
+fn parse_connected_wifi_snapshot(value: &str) -> Option<(String, String, Option<String>)> {
     let value = value.trim();
     let (connected, rest) = value.split_once("|ssid=")?;
-    if connected != "connected=true" {
-        return None;
-    }
+    if connected != "connected=true" { return None; }
     let (ssid, rest) = rest.split_once("|bssid=")?;
-    let (bssid, _) = rest.split_once("|ip=")?;
+    let (bssid, ip) = rest.split_once("|ip=")?;
     if ssid.is_empty() || ssid == "unknown" || bssid.is_empty() || bssid == "unknown" {
         return None;
     }
-    Some((ssid.to_string(), bssid.to_string()))
+    Some((ssid.to_string(), bssid.to_string(), if ip.is_empty() { None } else { Some(ip.to_string()) }))
 }
 
 #[cfg(test)]
