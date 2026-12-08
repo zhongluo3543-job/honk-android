@@ -89,9 +89,20 @@ pub(super) fn run_ip_monitor_once(config: &Config, runner: &Runner) -> Result<()
 
     reconcile_network_state(config, runner, &mut live, &mut iface_cache);
 
-    while let Ok(event) = rx.recv() {
-        event?;
-        wait_for_network_event_quiet(&rx)?;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(event) => {
+                event?;
+                wait_for_network_event_quiet(&rx)?;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Android may change Wi-Fi association without delivering a
+                // useful route-netlink event. Periodically reconcile as a
+                // fallback so disconnect -> start is never dependent on
+                // RTM_DELADDR/RTM_NEWLINK being emitted by the vendor stack.
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
         reconcile_network_state(config, runner, &mut live, &mut iface_cache);
     }
 
