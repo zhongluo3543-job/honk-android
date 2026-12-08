@@ -51,6 +51,11 @@ fn up_inner(config: &Config, runner: &Runner, manage_monitor: bool) -> Result<()
         return Err(error);
     }
     if manage_monitor {
+        if config.wifi_network_control_enabled {
+            if let Err(err) = monitor::record_manual_override_state(config, runner) {
+                logger::warn_key(config, LogKey::NetworkRecalcFailed, &[arg("error", err)]);
+            }
+        }
         if let Err(err) = monitor::run(config, runner) {
             let error = rollback_startup(config, runner, format!("start monitor failed: {err}"));
             log_startup_failed(config, &error);
@@ -129,6 +134,11 @@ fn down_inner(config: &Config, runner: &Runner, manage_monitor: bool) -> Result<
     rules_result?;
     service_result?;
     if manage_monitor {
+        if config.wifi_network_control_enabled {
+            if let Err(err) = monitor::record_manual_override_state(config, runner) {
+                logger::warn_key(config, LogKey::NetworkRecalcFailed, &[arg("error", err)]);
+            }
+        }
         monitor::run(config, runner)?;
     }
     logger::warn_key(config, LogKey::StopCompleted, &[]);

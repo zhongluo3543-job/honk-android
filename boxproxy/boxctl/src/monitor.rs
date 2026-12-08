@@ -78,6 +78,17 @@ pub fn apply_wifi_policy(config: &Config, runner: &Runner) -> Result<()> {
     Ok(())
 }
 
+/// Record the current network identity after an explicit user action. This
+/// prevents the monitor's initial reconciliation from immediately undoing a
+/// manual start/stop; the next real Wi-Fi transition still applies policy.
+pub fn record_manual_override_state(config: &Config, runner: &Runner) -> Result<()> {
+    let mut observation = current_observation(runner);
+    if observation.connected {
+        refresh_connected_ip(runner, &mut observation);
+    }
+    save_wifi_state(config, &observation)
+}
+
 pub fn run(config: &Config, runner: &Runner) -> Result<()> {
     if monitor_worker_requested() {
         return if monitor_required(config, runner) {

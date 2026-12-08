@@ -101,9 +101,11 @@ pub(super) fn save_wifi_state(config: &Config, observation: &WifiObservation) ->
 }
 
 pub(super) fn wifi_state_matches(config: &Config, observation: &WifiObservation) -> bool {
+    let current = wifi_state_key(observation);
+    let current_identity = current.split("|ip=").next().unwrap_or(&current);
     fs::read_to_string(config.paths.state.join("last_wifi_state"))
         .ok()
-        .map(|value| value.trim() == wifi_state_key(observation))
+        .map(|value| value.trim().split("|ip=").next().unwrap_or(value.trim()) == current_identity)
         .unwrap_or(false)
 }
 
