@@ -66,12 +66,22 @@ jobs:
       - name: Set up boxctl Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
 
-      - name: Install nightly Rust source and bpf-linker
+      - name: Install pinned eBPF toolchain and bpf-linker
+        shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install nightly-2026-10-20 --profile minimal --component rust-src --component llvm-tools
-          cargo +1.100.0 install cargo-binstall --locked
-          cargo +1.100.0 binstall bpf-linker --no-confirm --locked
+          EBPF_TOOLCHAIN="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\\1/p' src/crates/honk-ebpf/rust-toolchain.toml)"
+          test -n "$EBPF_TOOLCHAIN"
+          rustup toolchain install "$EBPF_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
+          source src/.github/ci/pins.env
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \\
+            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \\
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$HOME/.cargo/bin"
+          chmod +x "$HOME/.cargo/bin/bpf-linker"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           bpf-linker --version
 
       - name: Install native build dependencies
@@ -122,8 +132,14 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           set -euo pipefail
-          bash build.sh
+          # build.rs derives the embedded version from GITHUB_REF. A manual
+          # branch run must still embed the release tag being published, not
+          # the previous git-describe version.
+          RELEASE_VERSION="${{ inputs.release_version }}"
+          GITHUB_REF="refs/tags/v${RELEASE_VERSION}" bash build.sh
           test -s src/target/aarch64-unknown-linux-musl/release/honk-core
+          CORE_VERSION="$(src/target/aarch64-unknown-linux-musl/release/honk-core --version)"
+          echo "$CORE_VERSION" | grep -F "v$RELEASE_VERSION"
 
       - name: Verify and package Core Release assets
         id: package
