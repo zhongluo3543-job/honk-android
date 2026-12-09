@@ -157,7 +157,8 @@ jobs:
               print!("{:016x}", hasher.finish());
           }
           RS
-          rustc "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
+          # Match the Rust version that compiles honk-core/build.rs inside Alpine.
+          rustc +1.100.0 "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
           FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
           printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
 
