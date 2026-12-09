@@ -29,7 +29,7 @@ concurrency:
 jobs:
   build-release:
     if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/core-release-pipeline' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     steps:
       - name: Checkout Core release branch
@@ -84,20 +84,22 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils zstd
+          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils zstd musl-tools docker.io
           sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar-18
 
       - name: Install pinned eBPF toolchain and bpf-linker
+        id: ebpf
         shell: bash
         run: |
           set -euo pipefail
           EBPF_TOOLCHAIN="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' src/crates/honk-ebpf/rust-toolchain.toml)"
           test -n "$EBPF_TOOLCHAIN"
+          echo "toolchain=$EBPF_TOOLCHAIN" >> "$GITHUB_OUTPUT"
           rustup toolchain install "$EBPF_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
           source src/.github/ci/pins.env
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
             -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-aarch64-unknown-linux-musl.tar.zst"
           echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
           mkdir -p "$HOME/.cargo/bin"
           zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$HOME/.cargo/bin"
@@ -105,25 +107,22 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           bpf-linker --version
 
-      - name: Install Zig 0.16.0
+      - name: Build and stamp the eBPF object
+        working-directory: src/crates/honk-ebpf
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.ebpf.outputs.toolchain }}
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl -fL --retry 5 --retry-all-errors -o zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  zig.tar.xz" | sha256sum -c -
-          tar -xf zig.tar.xz
-          echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
-          echo "ZIG_LIB=$RUNNER_TEMP/zig-x86_64-linux-0.16.0/lib" >> "$GITHUB_ENV"
-          # zig-link consumes these static runtime archives from toolchain/lib.
-          mkdir -p toolchain/lib
-          for archive in libc++.a libc++abi.a libubsan_rt.a libcompiler_rt.a; do
-            source="$(find "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" -type f -name "$archive" -print -quit)"
-            if [ -z "$source" ]; then
-              echo "Required Zig runtime archive not found: $archive" >&2
-              exit 1
-            fi
-            install -m 0644 "$source" "toolchain/lib/$archive"
-          done
+          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
+          OBJ=target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$OBJ" | grep -q '\\.BTF'
+          printf '%s' "$EBPF_TOOLCHAIN" > "$OBJ.toolchain"
+
+      - name: Start Docker for native ARM64 musl build
+        run: |
+          set -euo pipefail
+          sudo systemctl start docker
+          docker version
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
@@ -145,26 +144,34 @@ jobs:
             boxproxy -> boxproxy/target
 
       - name: Build Android boxctl and boxbpf
+        shell: bash
         run: |
           set -euo pipefail
-          bash build-boxctl.sh
+          export CC_aarch64_unknown_linux_musl=musl-gcc
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          cargo +1.99.1 build --manifest-path boxproxy/Cargo.toml --release \
+            --target aarch64-unknown-linux-musl -p boxctl -p boxbpf-rs
           test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxctl
           test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf
 
+      - name: Fetch pinned Doona UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOONA="$(cd src && ci/fetch-doona.sh)"
+          echo "HONK_DOONA_DIR=$PWD/src/$DOONA" >> "$GITHUB_ENV"
+
       - name: Build Android Honk Core with embedded Doona
         env:
-          REBUILD_WEBUI: "1"
           RUSTUP_TOOLCHAIN: 1.100.0
         run: |
           set -euo pipefail
-          # build.rs derives the embedded version from GITHUB_REF. A manual
-          # branch run must still embed the release tag being published, not
-          # the previous git-describe version.
           RELEASE_VERSION="${{ steps.version.outputs.version }}"
-          GITHUB_REF="refs/tags/v${RELEASE_VERSION}" bash build.sh
+          GITHUB_REF="refs/tags/v$RELEASE_VERSION" bash src/ci/build-musl.sh honk-core \
+            --no-default-features --features ebpf,rprx,clash-api,native-ui,jemalloc
           test -s src/target/aarch64-unknown-linux-musl/release/honk-core
           CORE_VERSION="$(src/target/aarch64-unknown-linux-musl/release/honk-core --version)"
-          echo "$CORE_VERSION" | grep -F "v$RELEASE_VERSION"
+          test "$CORE_VERSION" = "honk-core v$RELEASE_VERSION"
 
       - name: Verify and package Core Release assets
         id: package
