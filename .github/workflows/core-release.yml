@@ -1,0 +1,188 @@
+name: Build & Publish Android Core
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Android Core release version (must be greater than the current Cargo version, e.g. 0.1.1)"
+        required: true
+        default: "0.1.1"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: honk-android-core-release
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    if: github.ref == 'refs/heads/core-release-pipeline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout Core release branch
+        uses: actions/checkout@v7
+        with:
+          ref: core-release-pipeline
+          fetch-depth: 0
+
+      - name: Validate and set release version
+        id: version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "release_version must be numeric semver, for example 0.1.1" >&2
+            exit 1
+          }
+          CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' src/Cargo.toml | head -n1)"
+          test -n "$CURRENT"
+          HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$RELEASE_VERSION" | sort -V | tail -n1)"
+          if [ "$HIGHEST" != "$RELEASE_VERSION" ] || [ "$CURRENT" = "$RELEASE_VERSION" ]; then
+            echo "Requested version $RELEASE_VERSION must be greater than current source version $CURRENT" >&2
+            exit 1
+          fi
+          python3 - "$RELEASE_VERSION" <<'PY'
+          import pathlib, re, sys
+          path=pathlib.Path("src/Cargo.toml")
+          data=path.read_text()
+          updated, count=re.subn(r'(?m)^version = "[^"]+"$', f'version = "{sys.argv[1]}"', data, count=1)
+          if count != 1: raise SystemExit("Could not update workspace package version")
+          path.write_text(updated)
+          PY
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "previous_version=$CURRENT" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust Core toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-unknown-linux-musl
+
+      - name: Set up boxctl Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
+
+      - name: Install nightly Rust source and bpf-linker
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly-2026-10-20 --profile minimal --component rust-src --component llvm-tools
+          cargo +1.100.0 install cargo-binstall --locked
+          cargo +1.100.0 binstall bpf-linker --no-confirm --locked
+          bpf-linker --version
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils
+          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar-18
+
+      - name: Install Zig 0.16.0
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 5 --retry-all-errors -o zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  zig.tar.xz" | sha256sum -c -
+          tar -xf zig.tar.xz
+          echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
+          echo "ZIG_LIB=$RUNNER_TEMP/zig-x86_64-linux-0.16.0/lib" >> "$GITHUB_ENV"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          package_json_file: webui/package.json
+
+      - name: Set up Node.js for embedded Doona
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: webui/pnpm-lock.yaml
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src -> src/target
+            boxproxy -> boxproxy/target
+
+      - name: Build Android boxctl and boxbpf
+        run: |
+          set -euo pipefail
+          bash build-boxctl.sh
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxctl
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf
+
+      - name: Build Android Honk Core with embedded Doona
+        env:
+          REBUILD_WEBUI: "1"
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          bash build.sh
+          test -s src/target/aarch64-unknown-linux-musl/release/honk-core
+
+      - name: Verify and package Core Release assets
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 src/target/aarch64-unknown-linux-musl/release/honk-core dist/honk-android-arm64
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxctl dist/boxctl
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf dist/boxbpf
+          install -m 0644 config/config.example.dae dist/config.example.dae
+          for binary in dist/honk-android-arm64 dist/boxctl dist/boxbpf; do
+            readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
+            readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+AArch64'
+          done
+          (cd dist && sha256sum honk-android-arm64 boxctl boxbpf config.example.dae > SHA256SUMS.txt)
+          cat > dist/release-manifest.json <<EOF
+          {
+            "version": "${{ steps.version.outputs.version }}",
+            "source_repository": "zhongluo3543/honk-android",
+            "source_branch": "core-release-pipeline",
+            "source_commit": "${GITHUB_SHA}",
+            "android_architecture": "aarch64",
+            "target": "aarch64-unknown-linux-musl",
+            "assets": ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt"]
+          }
+          EOF
+
+      - name: Commit release version to Core branch
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/Cargo.toml
+          if git diff --cached --quiet; then
+            echo "No version change to commit" >&2
+            exit 1
+          fi
+          git commit -m "chore(core): release v$RELEASE_VERSION"
+          git push origin HEAD:core-release-pipeline
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Android Core GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Honk Android Core v${{ steps.version.outputs.version }}
+          target_commitish: ${{ steps.commit.outputs.commit_sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/honk-android-arm64
+            dist/boxctl
+            dist/boxbpf
+            dist/config.example.dae
+            dist/SHA256SUMS.txt
+            dist/release-manifest.json
+          fail_on_unmatched_files: true
