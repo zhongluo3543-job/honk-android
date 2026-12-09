@@ -374,7 +374,7 @@ fn embed_ebpf_object() {
         .cloned()
         .collect::<Vec<_>>();
     let expected_stamp = format!(
-        "{channel}\\n{}",
+        "{channel}\n{}",
         input_fingerprint(&fingerprint_paths).unwrap_or_else(|| "unavailable".to_string())
     );
 
