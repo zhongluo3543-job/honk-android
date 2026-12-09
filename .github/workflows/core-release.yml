@@ -4,10 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Android Core release version (must be greater than the current Cargo version, e.g. 0.1.1)"
-        required: true
-        default: "0.1.1"
+        description: "Optional Core version; blank increments the patch version automatically"
+        required: false
+        default: ""
         type: string
+  push:
+    branches: [core-release-pipeline]
+    paths:
+      - "src/**"
+      - "patches/honk-android.patch"
+      - "build.sh"
+      - "build-boxctl.sh"
+      - ".github/workflows/core-release.yml"
+  schedule:
+    - cron: "13 6 * * *"
 
 permissions:
   contents: write
@@ -104,15 +114,6 @@ jobs:
           tar -xf zig.tar.xz
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
           echo "ZIG_LIB=$RUNNER_TEMP/zig-x86_64-linux-0.16.0/lib" >> "$GITHUB_ENV"
-          mkdir -p toolchain/lib
-          for archive in libc++.a libc++abi.a libubsan_rt.a libcompiler_rt.a; do
-            source="$(find "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" -type f -name "$archive" -print -quit)"
-            if [ -z "$source" ]; then
-              echo "Required Zig runtime archive not found: $archive" >&2
-              exit 1
-            fi
-            install -m 0644 "$source" "toolchain/lib/$archive"
-          done
           # zig-link consumes these static runtime archives from toolchain/lib.
           mkdir -p toolchain/lib
           for archive in libc++.a libc++abi.a libubsan_rt.a libcompiler_rt.a; do
