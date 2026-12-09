@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           cargo build --release -Zbuild-std=core --target bpfel-unknown-none
           OBJ=target/bpfel-unknown-none/release/honk-ebpf
-          readelf -S "$OBJ" | grep -q '\\.BTF'
+          readelf -S "$OBJ" | grep -q '\.BTF'
           printf '%s' "$EBPF_TOOLCHAIN" > "$OBJ.toolchain"
 
       - name: Start Docker for native ARM64 musl build
