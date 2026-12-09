@@ -165,6 +165,12 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_VERSION="${{ steps.version.outputs.version }}"
+          # The upstream helper runs git inside its /src container mount. This
+          # repository vendors Honk under src/, so expose the parent worktree's
+          # gitdir there only for the duration of the build.
+          test ! -e src/.git
+          printf 'gitdir: %s/.git\\n' "$GITHUB_WORKSPACE" > src/.git
+          trap 'rm -f src/.git' EXIT
           GITHUB_REF="refs/tags/v$RELEASE_VERSION" bash src/ci/build-musl.sh honk-core \
             --no-default-features --features ebpf,rprx,clash-api,native-ui,jemalloc
           test -s src/target/aarch64-unknown-linux-musl/release/honk-core
