@@ -212,8 +212,9 @@ pub fn status(config: &Config, _runner: &Runner) -> Result<()> {
         logger::debug_key(
             config,
             LogKey::ServiceRunning,
-            &[arg("core", &config.bin_name), arg("pid", pid)],
+            &[arg("core", &config.bin_name), arg("pid", pid.clone())],
         );
+        println!("HONK_CORE_STATE=RUNNING PID={pid}");
         return Ok(());
     }
 
@@ -227,12 +228,14 @@ pub fn status(config: &Config, _runner: &Runner) -> Result<()> {
             LogKey::ServiceNotRunningPlain,
             &[arg("core", &config.bin_name)],
         );
+        println!("HONK_CORE_STATE=STOPPED");
     } else {
         logger::debug_key(
             config,
             LogKey::ServiceRunning,
             &[arg("core", &config.bin_name), arg("pid", pids.join(" "))],
         );
+        println!("HONK_CORE_STATE=RUNNING PID_LIST={}", pids.join(","));
     }
     Ok(())
 }
