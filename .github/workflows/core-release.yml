@@ -105,6 +105,13 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           bpf-linker --version
 
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src -> src/target
+            boxproxy -> boxproxy/target
+
       - name: Build and stamp the eBPF object
         working-directory: src/crates/honk-ebpf
         env:
@@ -168,13 +175,6 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: webui/pnpm-lock.yaml
-
-      - name: Cache Rust build outputs
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            src -> src/target
-            boxproxy -> boxproxy/target
 
       - name: Build Android boxctl and boxbpf
         shell: bash
