@@ -39,6 +39,38 @@ fn parse_connected_wifi_snapshot(value: &str) -> Option<(String, String, Option<
     Some((ssid.to_string(), bssid.to_string(), if ip.is_empty() { None } else { Some(ip.to_string()) }))
 }
 
+pub(super) fn save_wifi_state(config: &Config, observation: &WifiObservation) -> Result<()> {
+    let path = config.paths.state.join("last_wifi_state");
+    crate::atomic_file::write_atomic(&path, wifi_state_key(observation).as_bytes(), None)
+        .map_err(|err| format!("save Wi-Fi state {} failed: {err}", path.display()))
+}
+
+pub(super) fn wifi_state_matches(config: &Config, observation: &WifiObservation) -> bool {
+    let current = wifi_state_key(observation);
+    let current_identity = current.split("|ip=").next().unwrap_or(&current);
+    fs::read_to_string(config.paths.state.join("last_wifi_state"))
+        .ok()
+        .map(|value| value.trim().split("|ip=").next().unwrap_or(value.trim()) == current_identity)
+        .unwrap_or(false)
+}
+
+pub(super) fn wifi_state_key(observation: &WifiObservation) -> String {
+    format!(
+        "connected={}|ssid={}|bssid={}|ip={}",
+        observation.connected,
+        observation.ssid,
+        observation.bssid,
+        observation.ip.as_deref().unwrap_or("")
+    )
+}
+
+pub(super) fn control_log_key(config: &Config, key: LogKey, args: &[logger::LogArg]) {
+    if !config.wifi_enable_log {
+        return;
+    }
+    logger::net_info_key(config, key, args);
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_connected_wifi_identity;
@@ -92,36 +124,4 @@ mod tests {
             ))
         );
     }
-}
-
-pub(super) fn save_wifi_state(config: &Config, observation: &WifiObservation) -> Result<()> {
-    let path = config.paths.state.join("last_wifi_state");
-    crate::atomic_file::write_atomic(&path, wifi_state_key(observation).as_bytes(), None)
-        .map_err(|err| format!("save Wi-Fi state {} failed: {err}", path.display()))
-}
-
-pub(super) fn wifi_state_matches(config: &Config, observation: &WifiObservation) -> bool {
-    let current = wifi_state_key(observation);
-    let current_identity = current.split("|ip=").next().unwrap_or(&current);
-    fs::read_to_string(config.paths.state.join("last_wifi_state"))
-        .ok()
-        .map(|value| value.trim().split("|ip=").next().unwrap_or(value.trim()) == current_identity)
-        .unwrap_or(false)
-}
-
-pub(super) fn wifi_state_key(observation: &WifiObservation) -> String {
-    format!(
-        "connected={}|ssid={}|bssid={}|ip={}",
-        observation.connected,
-        observation.ssid,
-        observation.bssid,
-        observation.ip.as_deref().unwrap_or("")
-    )
-}
-
-pub(super) fn control_log_key(config: &Config, key: LogKey, args: &[logger::LogArg]) {
-    if !config.wifi_enable_log {
-        return;
-    }
-    logger::net_info_key(config, key, args);
 }
