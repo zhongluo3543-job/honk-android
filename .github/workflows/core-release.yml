@@ -15,7 +15,6 @@ on:
       - "patches/honk-android.patch"
       - "build.sh"
       - "build-boxctl.sh"
-      - ".github/workflows/core-release.yml"
 
 permissions:
   contents: write
@@ -177,8 +176,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: webui/pnpm-lock.yaml
 
       - name: Build Android boxctl and boxbpf
         shell: bash
