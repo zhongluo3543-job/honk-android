@@ -222,6 +222,14 @@ jobs:
             "assets": ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt"]
           }
           EOF
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          names = ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt"]
+          with zipfile.ZipFile("dist/honk-android-runtime-arm64.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+              for name in names:
+                  archive.write(Path("dist") / name, arcname=name)
+          PY
 
       - name: Commit release version to Core branch
         id: commit
@@ -256,4 +264,5 @@ jobs:
             dist/config.example.dae
             dist/SHA256SUMS.txt
             dist/release-manifest.json
+            dist/honk-android-runtime-arm64.zip
           fail_on_unmatched_files: true
