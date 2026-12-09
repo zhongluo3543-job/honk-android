@@ -35,12 +35,17 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
+          CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' src/Cargo.toml | head -n1)"
+          test -n "$CURRENT"
+          RELEASE_VERSION="$REQUESTED_VERSION"
+          if [ -z "$RELEASE_VERSION" ]; then
+            IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT"
+            RELEASE_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "release_version must be numeric semver, for example 0.1.1" >&2
             exit 1
           }
-          CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' src/Cargo.toml | head -n1)"
-          test -n "$CURRENT"
           HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$RELEASE_VERSION" | sort -V | tail -n1)"
           if [ "$HIGHEST" != "$RELEASE_VERSION" ] || [ "$CURRENT" = "$RELEASE_VERSION" ]; then
             echo "Requested version $RELEASE_VERSION must be greater than current source version $CURRENT" >&2
@@ -99,6 +104,15 @@ jobs:
           tar -xf zig.tar.xz
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
           echo "ZIG_LIB=$RUNNER_TEMP/zig-x86_64-linux-0.16.0/lib" >> "$GITHUB_ENV"
+          mkdir -p toolchain/lib
+          for archive in libc++.a libc++abi.a libubsan_rt.a libcompiler_rt.a; do
+            source="$(find "$RUNNER_TEMP/zig-x86_64-linux-0.16.0" -type f -name "$archive" -print -quit)"
+            if [ -z "$source" ]; then
+              echo "Required Zig runtime archive not found: $archive" >&2
+              exit 1
+            fi
+            install -m 0644 "$source" "toolchain/lib/$archive"
+          done
           # zig-link consumes these static runtime archives from toolchain/lib.
           mkdir -p toolchain/lib
           for archive in libc++.a libc++abi.a libubsan_rt.a libcompiler_rt.a; do
