@@ -118,16 +118,32 @@ jobs:
           cat > "$RUNNER_TEMP/ebpf-fingerprint.rs" <<'RS'
           use std::{env, fs, hash::{Hash, Hasher}, path::PathBuf};
           fn main() {
-              let mut files = Vec::new();
-              let mut pending: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-              while let Some(path) = pending.pop() {
-                  if path.is_dir() { for entry in fs::read_dir(&path).unwrap() { pending.push(entry.unwrap().path()); } }
-                  else if path.is_file() { files.push(path); }
-                  else { panic!("missing fingerprint input: {}", path.display()); }
+              let workspace = PathBuf::from(env::var("GITHUB_WORKSPACE").unwrap()).join("src");
+              let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+              let mut pending: Vec<(PathBuf, PathBuf)> = env::args_os().skip(1).map(|arg| {
+                  let logical = PathBuf::from(arg);
+                  let relative = logical.strip_prefix("/src").expect("fingerprint paths must be rooted at /src");
+                  let actual = workspace.join(relative);
+                  (logical, actual)
+              }).collect();
+              while let Some((logical, actual)) = pending.pop() {
+                  if actual.is_dir() {
+                      for entry in fs::read_dir(&actual).unwrap() {
+                          let entry = entry.unwrap();
+                          pending.push((logical.join(entry.file_name()), entry.path()));
+                      }
+                  } else if actual.is_file() {
+                      files.push((logical, actual));
+                  } else {
+                      panic!("missing fingerprint input: {}", actual.display());
+                  }
               }
-              files.sort();
+              files.sort_by(|left, right| left.0.cmp(&right.0));
               let mut hasher = std::collections::hash_map::DefaultHasher::new();
-              for file in files { file.hash(&mut hasher); fs::read(file).unwrap().hash(&mut hasher); }
+              for (logical, actual) in files {
+                  logical.hash(&mut hasher);
+                  fs::read(actual).unwrap().hash(&mut hasher);
+              }
               print!("{:016x}", hasher.finish());
           }
           RS
