@@ -70,12 +70,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          EBPF_TOOLCHAIN="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\\1/p' src/crates/honk-ebpf/rust-toolchain.toml)"
+          EBPF_TOOLCHAIN="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' src/crates/honk-ebpf/rust-toolchain.toml)"
           test -n "$EBPF_TOOLCHAIN"
           rustup toolchain install "$EBPF_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
           source src/.github/ci/pins.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \\
-            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \\
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
             "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
           echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
           mkdir -p "$HOME/.cargo/bin"
