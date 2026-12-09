@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build-release:
-    if: (github.event_name == 'schedule' || github.ref == 'refs/heads/core-release-pipeline') && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(core): release'))
+    if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/core-release-pipeline' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -207,7 +207,7 @@ jobs:
             echo "No version change to commit" >&2
             exit 1
           fi
-          git commit -m "chore(core): release v$RELEASE_VERSION"
+          git commit -m "chore(core): release v$RELEASE_VERSION [skip ci]"
           git push origin HEAD:core-release-pipeline
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
