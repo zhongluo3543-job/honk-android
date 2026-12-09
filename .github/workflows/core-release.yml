@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build-release:
-    if: github.ref == 'refs/heads/core-release-pipeline' && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(core): release'))
+    if: (github.event_name == 'schedule' || github.ref == 'refs/heads/core-release-pipeline') && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(core): release'))
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -160,7 +160,7 @@ jobs:
           # build.rs derives the embedded version from GITHUB_REF. A manual
           # branch run must still embed the release tag being published, not
           # the previous git-describe version.
-          RELEASE_VERSION="${{ inputs.release_version }}"
+          RELEASE_VERSION="${{ steps.version.outputs.version }}"
           GITHUB_REF="refs/tags/v${RELEASE_VERSION}" bash build.sh
           test -s src/target/aarch64-unknown-linux-musl/release/honk-core
           CORE_VERSION="$(src/target/aarch64-unknown-linux-musl/release/honk-core --version)"
