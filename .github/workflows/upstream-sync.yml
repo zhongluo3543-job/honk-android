@@ -1,0 +1,91 @@
+name: Sync daeuniverse/honk upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: honk-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  prepare-sync-pr:
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/core-release-pipeline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Android integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: core-release-pipeline
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Fetch official Honk upstream
+        id: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/daeuniverse/honk.git "$RUNNER_TEMP/honk-upstream"
+          UPSTREAM_SHA="$(git -C "$RUNNER_TEMP/honk-upstream" rev-parse HEAD)"
+          echo "sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${UPSTREAM_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Apply Android adaptation patch safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM="$RUNNER_TEMP/honk-upstream"
+          # Never attempt a fuzzy/partial application. A conflict means upstream
+          # changed an Android-sensitive area; stop and leave the release branch untouched.
+          git -C "$UPSTREAM" apply --check "$GITHUB_WORKSPACE/patches/honk-android.patch"
+          git -C "$UPSTREAM" apply "$GITHUB_WORKSPACE/patches/honk-android.patch"
+
+          # Keep the repository-specific Doona updater endpoint. The next CI run
+          # validates that this maintained overlay still compiles against upstream.
+          CUSTOM_UPDATER="$GITHUB_WORKSPACE/src/crates/honk-core/src/native_api/core_update.rs"
+          test -s "$CUSTOM_UPDATER"
+          install -D -m 0644 "$CUSTOM_UPDATER" \
+            "$UPSTREAM/crates/honk-core/src/native_api/core_update.rs"
+
+          # Replace only the vendored Honk source tree; webui, BoxProxy, toolchain,
+          # Android patches, and release workflows remain untouched.
+          rsync -a --delete --exclude='.git' "$UPSTREAM/" "$GITHUB_WORKSPACE/src/"
+
+      - name: Validate source formatting and patch integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          cargo +1.100.0 fmt --manifest-path src/Cargo.toml --all -- --check
+          git apply --directory=src -R --check patches/honk-android.patch
+
+      - name: Create upstream sync pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
+          UPSTREAM_SHORT: ${{ steps.upstream.outputs.short }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "automation/upstream-${UPSTREAM_SHORT}-${GITHUB_RUN_ID}"
+          git add src
+          if git diff --cached --quiet; then
+            echo "Android integration already matches upstream ${UPSTREAM_SHA}; no PR needed."
+            exit 0
+          fi
+          git commit -m "chore(upstream): sync daeuniverse/honk ${UPSTREAM_SHORT}"
+          git push origin HEAD
+          gh pr create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --base core-release-pipeline \
+            --head "$(git branch --show-current)" \
+            --title "Sync daeuniverse/honk upstream ${UPSTREAM_SHORT}" \
+            --body "Automated upstream sync from daeuniverse/honk commit ${UPSTREAM_SHA}. The Android patch applied cleanly and the repository-specific Doona updater file was retained. Full CI must pass before merging. If this PR is absent, the sync was not published."
