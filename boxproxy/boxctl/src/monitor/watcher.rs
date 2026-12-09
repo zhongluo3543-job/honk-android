@@ -133,9 +133,23 @@ pub(super) fn spawn_monitor_worker(config: &Config) -> Result<()> {
     let exe = env::current_exe().unwrap_or_else(|_| config.paths.bin.join("boxctl"));
     let token = generate_monitor_token()?;
     let mut command = Command::new(exe);
+    // Reconstruct the exact effective runtime config in the detached worker.
+    // Passing only --db silently dropped the caller's --core/--bin-path/--config
+    // overrides; that made stop appear to work while automatic start validated
+    // or launched a different profile.
     command
+        .arg("--home")
+        .arg(config.paths.home.as_os_str())
         .arg("--db")
         .arg(config.paths.db.as_os_str())
+        .arg("--core")
+        .arg(&config.bin_name)
+        .arg("--bin-path")
+        .arg(config.bin_path.as_os_str())
+        .arg("--config")
+        .arg(config.source_config_path.as_os_str())
+        .arg("--mode")
+        .arg(config.network_mode.as_str())
         .arg("monitor")
         .env(MONITOR_WORKER_ENV, "1")
         .env(MONITOR_TOKEN_ENV, token)
@@ -163,13 +177,43 @@ pub(super) fn handle_network_change(
     runner: &Runner,
     iface_cache: &mut Option<String>,
 ) -> Result<()> {
-    let observation = current_observation_cached(runner, iface_cache);
-    let state_changed = !wifi_state_matches(live_config, &observation);
+    let mut observation = current_observation_cached(runner, iface_cache);
+    let previous = previous_connected_wifi_snapshot(live_config);
 
-    if state_changed {
+    // Some Android builds report Wi-Fi A -> B as a direct identity change,
+    // without an intermediate disconnected observation. Synthesize A's
+    // disconnect first, then process B's connect so neither rule is skipped.
+    let switched_directly = observation.connected
+        && previous.as_ref().map(|snapshot| wifi_identity_changed(snapshot, &observation)).unwrap_or(false);
+
+    if switched_directly {
+        if let Some((ssid, bssid, _)) = previous {
+            let disconnected = WifiObservation {
+                connected: false,
+                ssid,
+                bssid,
+                iface: observation.iface.clone(),
+                ip: None,
+            };
+            let result = apply_network_control_policy(live_config, runner, disconnected)?;
+            if result.handled {
+                save_wifi_state(live_config, &result.observation)?;
+            }
+        }
         let result = apply_network_control_policy(live_config, runner, observation)?;
         if result.handled {
             save_wifi_state(live_config, &result.observation)?;
+        }
+    } else {
+        // Android often clears SSID/BSSID before delivering a disconnect event.
+        // Recover the last connected identity so disconnect rules can still match.
+        restore_previous_wifi_identity(live_config, &mut observation);
+        let state_changed = !wifi_state_matches(live_config, &observation);
+        if state_changed {
+            let result = apply_network_control_policy(live_config, runner, observation)?;
+            if result.handled {
+                save_wifi_state(live_config, &result.observation)?;
+            }
         }
     }
 
@@ -192,4 +236,43 @@ pub(super) fn load_live_config(config: &Config) -> Config {
         );
         config.clone()
     })
+}
+
+
+fn wifi_identity_changed(previous: &(String, String, Option<String>), current: &WifiObservation) -> bool {
+    (previous.0 != current.ssid && current.ssid != "unknown")
+        || (previous.1 != current.bssid && current.bssid != "unknown")
+}
+
+#[cfg(test)]
+mod wifi_switch_tests {
+    use super::{wifi_identity_changed, WifiObservation};
+
+    fn current(ssid: &str, bssid: &str) -> WifiObservation {
+        WifiObservation {
+            connected: true,
+            ssid: ssid.to_string(),
+            bssid: bssid.to_string(),
+            iface: "wlan0".to_string(),
+            ip: Some("192.168.1.20".to_string()),
+        }
+    }
+
+    #[test]
+    fn detects_direct_ssid_switch() {
+        let previous = ("Home A".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(wifi_identity_changed(&previous, &current("Home B", "bb:bb:bb:bb:bb:bb")));
+    }
+
+    #[test]
+    fn detects_ap_roaming_by_bssid_change() {
+        let previous = ("Home".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(wifi_identity_changed(&previous, &current("Home", "bb:bb:bb:bb:bb:bb")));
+    }
+
+    #[test]
+    fn ignores_same_wifi_identity() {
+        let previous = ("Home".to_string(), "aa:aa:aa:aa:aa:aa".to_string(), None);
+        assert!(!wifi_identity_changed(&previous, &current("Home", "aa:aa:aa:aa:aa:aa")));
+    }
 }

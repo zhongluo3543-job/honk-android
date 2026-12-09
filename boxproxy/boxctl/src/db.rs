@@ -3,7 +3,12 @@ use rusqlite::Connection;
 use std::path::Path;
 mod read;
 mod schema;
-use read::*;
+use read::{
+    load_profile, read_app_setting, read_hotspot_settings, read_network_match_list,
+    read_preferred_string_list, read_string_list, read_uid_list, read_wifi_settings,
+    read_wifi_trigger_rules,
+};
+pub use read::{WifiTriggerRule, WifiTriggerRules};
 use schema::*;
 
 #[derive(Clone, Debug)]
@@ -48,11 +53,14 @@ pub struct RuntimeData {
     pub wifi_network_control_enabled: bool,
     pub wifi_use_on_disconnect: bool,
     pub wifi_use_on_connect: bool,
+    pub wifi_on_disconnect_action: String,
+    pub wifi_on_connect_action: String,
     pub wifi_enable_ssid_matching: bool,
     pub wifi_enable_log: bool,
     pub wifi_list_mode: String,
     pub wifi_ssids: Vec<String>,
     pub wifi_bssids: Vec<String>,
+    pub wifi_trigger_rules: WifiTriggerRules,
     pub hotspot_ap_interfaces: Vec<String>,
     pub blocked_interfaces: Vec<String>,
     pub mac_filter: bool,
@@ -78,11 +86,14 @@ pub fn load_runtime_data(db_path: &Path) -> Result<RuntimeData> {
     profile.wifi_network_control_enabled = wifi_settings.network_control_enabled;
     profile.wifi_use_on_disconnect = wifi_settings.use_on_wifi_disconnect;
     profile.wifi_use_on_connect = wifi_settings.use_on_wifi_connect;
+    profile.wifi_on_disconnect_action = wifi_settings.on_disconnect_action;
+    profile.wifi_on_connect_action = wifi_settings.on_connect_action;
     profile.wifi_enable_ssid_matching = wifi_settings.enable_ssid_matching;
     profile.wifi_enable_log = wifi_settings.enable_network_control_log;
     profile.wifi_list_mode = wifi_settings.list_mode;
     profile.wifi_ssids = read_network_match_list(&conn, "network_match_ssids", "ssid", "wifi_match_ssids")?;
     profile.wifi_bssids = read_network_match_list(&conn, "network_match_bssids", "bssid", "wifi_match_bssids")?;
+    profile.wifi_trigger_rules = read_wifi_trigger_rules(&conn)?;
     profile.hotspot_ap_interfaces = read_preferred_string_list(&conn, "shared_network_interfaces", "hotspot_ap_interfaces")?;
     profile.blocked_interfaces = read_string_list(&conn, "blocked_interfaces", "value")?;
     let hotspot_settings = read_hotspot_settings(&conn)?;

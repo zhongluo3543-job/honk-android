@@ -28,34 +28,22 @@ pub(super) fn apply_network_control_policy(
         }
     }
 
-    let should_enable = should_enable_service(config, &observation);
-    let action = if should_enable {
-        start_service_if_needed(config, runner)
-    } else {
-        stop_service_if_needed(config, runner)
-    };
-
-    match action {
-        Ok(action) => control_log_key(
-            config,
-            LogKey::WifiPolicyApplied,
-            &[
-                observation_arg(&observation),
-                policy_arg(should_enable),
-                action_arg(action),
-            ],
-        ),
-        Err(err) => {
-            control_log_key(
-                config,
-                LogKey::WifiPolicyFailed,
-                &[
-                    observation_arg(&observation),
-                    policy_arg(should_enable),
-                    arg("error", &err),
-                ],
-            );
-            return Err(err);
+    if let Some(should_enable) = wifi_policy_action(config, &observation) {
+        let action = if should_enable {
+            start_service_if_needed(config, runner)
+        } else {
+            stop_service_if_needed(config, runner)
+        };
+        match action {
+            Ok(action) => control_log_key(config, LogKey::WifiPolicyApplied, &[
+                observation_arg(&observation), policy_arg(should_enable), action_arg(action),
+            ]),
+            Err(err) => {
+                control_log_key(config, LogKey::WifiPolicyFailed, &[
+                    observation_arg(&observation), policy_arg(should_enable), arg("error", &err),
+                ]);
+                return Err(err);
+            }
         }
     }
 
@@ -101,9 +89,20 @@ pub(super) fn run_ip_monitor_once(config: &Config, runner: &Runner) -> Result<()
 
     reconcile_network_state(config, runner, &mut live, &mut iface_cache);
 
-    while let Ok(event) = rx.recv() {
-        event?;
-        wait_for_network_event_quiet(&rx)?;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(event) => {
+                event?;
+                wait_for_network_event_quiet(&rx)?;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Android may change Wi-Fi association without delivering a
+                // useful route-netlink event. Periodically reconcile as a
+                // fallback so disconnect -> start is never dependent on
+                // RTM_DELADDR/RTM_NEWLINK being emitted by the vendor stack.
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
         reconcile_network_state(config, runner, &mut live, &mut iface_cache);
     }
 
@@ -221,6 +220,9 @@ pub(super) fn start_service_if_needed(config: &Config, runner: &Runner) -> Resul
     }
 
     control::up_from_monitor(config, runner)?;
+    if !service::is_running(config, runner) {
+        return Err("Honk start operation returned without a running core".to_string());
+    }
     Ok(ServiceAction::Started)
 }
 
@@ -242,32 +244,40 @@ pub(super) fn refresh_local_ip_rules_if_running(config: &Config, runner: &Runner
     })
 }
 
-pub(super) fn should_enable_service(config: &Config, observation: &WifiObservation) -> bool {
-    if !observation.connected {
-        return config.wifi_use_on_disconnect;
-    }
-
-    if !config.wifi_use_on_connect {
-        return false;
-    }
-
-    if !config.wifi_enable_ssid_matching {
-        return true;
-    }
-
-    let matched = if !config.wifi_bssids.is_empty() && observation.bssid != "unknown" {
-        contains_exact(&config.wifi_bssids, &observation.bssid)
-    } else if !config.wifi_ssids.is_empty() {
-        contains_exact(&config.wifi_ssids, &observation.ssid)
+pub(super) fn wifi_policy_action(config: &Config, observation: &WifiObservation) -> Option<bool> {
+    let (start_rule, stop_rule) = if observation.connected {
+        (&config.wifi_trigger_rules.connect_start, &config.wifi_trigger_rules.connect_stop)
     } else {
-        false
+        (&config.wifi_trigger_rules.disconnect_start, &config.wifi_trigger_rules.disconnect_stop)
     };
 
-    if matched {
-        config.wifi_list_mode == "whitelist"
+    let start_matches = start_rule.enabled && wifi_rule_matches(start_rule, observation);
+    let stop_matches = stop_rule.enabled && wifi_rule_matches(stop_rule, observation);
+
+    resolve_wifi_rule_action(start_matches, stop_matches)
+}
+
+fn resolve_wifi_rule_action(start_matches: bool, stop_matches: bool) -> Option<bool> {
+    // Stop always wins when both actions match the same network transition.
+    if stop_matches {
+        Some(false)
+    } else if start_matches {
+        Some(true)
     } else {
-        config.wifi_list_mode != "whitelist"
+        None
     }
+}
+
+fn wifi_rule_matches(rule: &crate::db::WifiTriggerRule, observation: &WifiObservation) -> bool {
+    if rule.ssids.is_empty() && rule.bssids.is_empty() {
+        return true;
+    }
+    let ssid_matches = rule.ssids.is_empty() || rule.ssids.iter().any(|ssid| ssid == &observation.ssid);
+    let bssid_matches = rule.bssids.is_empty() || (
+        observation.bssid != "unknown"
+            && rule.bssids.iter().any(|bssid| bssid.eq_ignore_ascii_case(&observation.bssid))
+    );
+    ssid_matches && bssid_matches
 }
 
 pub(super) fn observation_arg(observation: &WifiObservation) -> logger::LogArg {
@@ -287,4 +297,54 @@ pub(super) fn policy_arg(enabled: bool) -> logger::LogArg {
 
 pub(super) fn action_arg(action: ServiceAction) -> logger::LogArg {
     logger::wifi_action_arg("action", action.log_id())
+}
+
+
+#[cfg(test)]
+mod wifi_trigger_rule_tests {
+    use super::*;
+
+    fn observation() -> WifiObservation {
+        WifiObservation {
+            connected: true,
+            ssid: "test".to_string(),
+            bssid: "aa:bb:cc:dd:ee:ff".to_string(),
+            iface: "wlan0".to_string(),
+            ip: Some("192.168.1.10".to_string()),
+        }
+    }
+
+    #[test]
+    fn stop_wins_when_both_actions_match() {
+        assert_eq!(resolve_wifi_rule_action(true, true), Some(false));
+    }
+
+    #[test]
+    fn a_single_matching_action_is_applied() {
+        assert_eq!(resolve_wifi_rule_action(true, false), Some(true));
+        assert_eq!(resolve_wifi_rule_action(false, true), Some(false));
+        assert_eq!(resolve_wifi_rule_action(false, false), None);
+    }
+
+    #[test]
+    fn empty_rule_lists_match_any_wifi() {
+        let rule = crate::db::WifiTriggerRule {
+            enabled: true,
+            ssids: Vec::new(),
+            bssids: Vec::new(),
+        };
+        assert!(wifi_rule_matches(&rule, &observation()));
+    }
+
+    #[test]
+    fn ssid_and_bssid_constraints_are_combined_with_and() {
+        let mut rule = crate::db::WifiTriggerRule {
+            enabled: true,
+            ssids: vec!["test".to_string()],
+            bssids: vec!["AA:BB:CC:DD:EE:FF".to_string()],
+        };
+        assert!(wifi_rule_matches(&rule, &observation()));
+        rule.bssids[0] = "00:00:00:00:00:00".to_string();
+        assert!(!wifi_rule_matches(&rule, &observation()));
+    }
 }

@@ -312,31 +312,90 @@ fn embed_ebpf_object() {
             .any(|src_mtime| src_mtime > obj_mtime)
     }
 
+    // Content fingerprints close the cache-restore timestamp gap: a restored
+    // object can have a newer mtime than changed inputs, so mtime checks alone
+    // are not sufficient for separately-built eBPF artifacts.
+    fn input_fingerprint(paths: &[PathBuf]) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+
+        let mut files = Vec::new();
+        let mut pending = paths.to_vec();
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).ok()? {
+                    pending.push(entry.ok()?.path());
+                }
+            } else if path.is_file() {
+                files.push(path);
+            } else {
+                return None;
+            }
+        }
+        files.sort();
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for file in files {
+            file.hash(&mut hasher);
+            std::fs::read(file).ok()?.hash(&mut hasher);
+        }
+        Some(format!("{:016x}", hasher.finish()))
+    }
+
     let candidates = [
         ebpf_target.clone(),
         manifest_dir.join("../../target/honk-core.o"),
     ];
 
     let obj = candidates.iter().find(|p| p.exists()).cloned();
+    // The eBPF object is built by a separate Cargo invocation. Track every
+    // input that can change its output, not only Rust source files: dependency
+    // manifests, the standalone lockfile, and target linker flags all affect
+    // the object even when the source timestamps stay unchanged.
+    let build_inputs = [
+        ebpf_crate.join("Cargo.toml"),
+        ebpf_common_crate.join("Cargo.toml"),
+        ebpf_crate.join("Cargo.lock"),
+        ebpf_crate.join(".cargo/config.toml"),
+        toolchain_file,
+    ];
     let src_dirs = [
         ebpf_crate.join("src"),
         ebpf_common_crate.join("src"),
-        toolchain_file,
     ];
+    for input in &build_inputs {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+    for source in &src_dirs {
+        println!("cargo:rerun-if-changed={}", source.display());
+    }
+    let fingerprint_paths = build_inputs
+        .iter()
+        .chain(src_dirs.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let expected_stamp = format!(
+        "{channel}\\n{}",
+        input_fingerprint(&fingerprint_paths).unwrap_or_else(|| "unavailable".to_string())
+    );
 
     let obj = match obj {
         Some(p)
             if object_has_btf(&p)
-                // A restored object may have a newer mtime than the changed pin.
+                // Include content, not just mtimes, because restored build caches
+                // may preserve an object timestamp newer than modified sources.
                 && std::fs::read_to_string(p.with_extension("toolchain"))
-                    .is_ok_and(|built_channel| built_channel == channel)
+                    .is_ok_and(|built_stamp| built_stamp == expected_stamp)
                 && !object_stale(
                     &p.with_extension("toolchain"),
                     &[manifest_dir.join("build.rs").as_path()],
                 )
                 && !object_stale(
                     &p,
-                    &src_dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(),
+                    &build_inputs
+                        .iter()
+                        .chain(src_dirs.iter())
+                        .map(|path| path.as_path())
+                        .collect::<Vec<_>>(),
                 ) =>
         {
             println!("cargo:rerun-if-changed={}", p.display());
@@ -404,8 +463,8 @@ fn embed_ebpf_object() {
                     ebpf_target.display()
                 );
             }
-            std::fs::write(ebpf_target.with_extension("toolchain"), channel)
-                .expect("failed to record eBPF object toolchain");
+            std::fs::write(ebpf_target.with_extension("toolchain"), &expected_stamp)
+                .expect("failed to record eBPF object input fingerprint");
             println!("cargo:rerun-if-changed={}", ebpf_target.display());
             ebpf_target
         }

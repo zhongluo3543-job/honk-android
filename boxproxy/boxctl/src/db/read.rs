@@ -1,10 +1,45 @@
 use super::*;
 use std::collections::HashSet;
+use rusqlite::OptionalExtension;
+
+#[derive(Clone, Debug)]
+pub struct WifiTriggerRule {
+    pub enabled: bool,
+    pub ssids: Vec<String>,
+    pub bssids: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WifiTriggerRules {
+    pub connect_start: WifiTriggerRule,
+    pub connect_stop: WifiTriggerRule,
+    pub disconnect_start: WifiTriggerRule,
+    pub disconnect_stop: WifiTriggerRule,
+}
+
+impl Default for WifiTriggerRules {
+    fn default() -> Self {
+        let disabled = || WifiTriggerRule { enabled: false, ssids: Vec::new(), bssids: Vec::new() };
+        let mut rules = Self {
+            connect_start: disabled(),
+            connect_stop: disabled(),
+            disconnect_start: disabled(),
+            disconnect_stop: disabled(),
+        };
+        // Preserve the established default: stop Honk on Wi-Fi connect and
+        // start it again after Wi-Fi disconnect. Empty lists mean any network.
+        rules.connect_stop.enabled = true;
+        rules.disconnect_start.enabled = true;
+        rules
+    }
+}
 
 pub(super) struct WifiSettings {
     pub(super) network_control_enabled: bool,
     pub(super) use_on_wifi_disconnect: bool,
     pub(super) use_on_wifi_connect: bool,
+    pub(super) on_disconnect_action: String,
+    pub(super) on_connect_action: String,
     pub(super) enable_ssid_matching: bool,
     pub(super) enable_network_control_log: bool,
     pub(super) list_mode: String,
@@ -94,11 +129,14 @@ pub(super) fn load_profile(conn: &Connection) -> Result<RuntimeData> {
                     wifi_network_control_enabled: false,
                     wifi_use_on_disconnect: true,
                     wifi_use_on_connect: true,
+                    wifi_on_disconnect_action: "start".to_string(),
+                    wifi_on_connect_action: "start".to_string(),
                     wifi_enable_ssid_matching: false,
                     wifi_enable_log: true,
                     wifi_list_mode: "blacklist".to_string(),
                     wifi_ssids: Vec::new(),
                     wifi_bssids: Vec::new(),
+                    wifi_trigger_rules: WifiTriggerRules::default(),
                     hotspot_ap_interfaces: Vec::new(),
                     blocked_interfaces: Vec::new(),
                     mac_filter: false,
@@ -141,6 +179,10 @@ pub(super) fn read_uid_list(conn: &Connection, table: &str, column: &str) -> Vec
     rows.filter_map(|row| row.ok()).collect()
 }
 
+fn wifi_action(value: i64) -> String {
+    match value { -1 => "noop", 0 => "stop", _ => "start" }.to_string()
+}
+
 pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
     for table in ["network_match_settings", "wifi_match_settings"] {
         let sql = format!(
@@ -169,8 +211,10 @@ pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
         {
             return Ok(WifiSettings {
                 network_control_enabled: network_control_enabled != 0,
-                use_on_wifi_disconnect: use_on_wifi_disconnect != 0,
-                use_on_wifi_connect: use_on_wifi_connect != 0,
+                use_on_wifi_disconnect: use_on_wifi_disconnect == 1,
+                use_on_wifi_connect: use_on_wifi_connect == 1,
+                on_disconnect_action: wifi_action(use_on_wifi_disconnect),
+                on_connect_action: wifi_action(use_on_wifi_connect),
                 enable_ssid_matching: enable_ssid_matching != 0,
                 enable_network_control_log: enable_network_control_log != 0,
                 list_mode,
@@ -181,10 +225,82 @@ pub(super) fn read_wifi_settings(conn: &Connection) -> Result<WifiSettings> {
         network_control_enabled: false,
         use_on_wifi_disconnect: true,
         use_on_wifi_connect: true,
+        on_disconnect_action: "start".to_string(),
+        on_connect_action: "start".to_string(),
         enable_ssid_matching: false,
         enable_network_control_log: true,
         list_mode: "blacklist".to_string(),
     })
+}
+
+pub(super) fn read_wifi_trigger_rules(conn: &Connection) -> Result<WifiTriggerRules> {
+    if !table_exists(conn, "network_match_conditions") {
+        return Ok(WifiTriggerRules::default());
+    }
+    let has_new_rules = conn.query_row(
+        "SELECT 1 FROM network_match_conditions WHERE lower(type) LIKE 'wifi_rule_%' LIMIT 1",
+        [],
+        |_| Ok(()),
+    ).is_ok();
+    if !has_new_rules {
+        // One-time compatibility mapping for databases created by the former
+        // two-action Wi-Fi UI. Its single match list is carried into the
+        // selected connect/disconnect action groups; blacklist/whitelist
+        // interpretation is intentionally not retained in the new model.
+        let legacy = read_wifi_settings(conn)?;
+        let ssids = if legacy.enable_ssid_matching {
+            read_network_match_list(conn, "network_match_ssids", "ssid", "wifi_match_ssids")?
+        } else { Vec::new() };
+        let bssids = if legacy.enable_ssid_matching {
+            read_network_match_list(conn, "network_match_bssids", "bssid", "wifi_match_bssids")?
+        } else { Vec::new() };
+        let rule = |action: &str, expected: &str| WifiTriggerRule {
+            enabled: action == expected,
+            ssids: ssids.clone(),
+            bssids: bssids.clone(),
+        };
+        return Ok(WifiTriggerRules {
+            connect_start: rule(&legacy.on_connect_action, "start"),
+            connect_stop: rule(&legacy.on_connect_action, "stop"),
+            disconnect_start: rule(&legacy.on_disconnect_action, "start"),
+            disconnect_stop: rule(&legacy.on_disconnect_action, "stop"),
+        });
+    }
+
+    Ok(WifiTriggerRules {
+        connect_start: read_wifi_trigger_rule(conn, "connect_start")?,
+        connect_stop: read_wifi_trigger_rule(conn, "connect_stop")?,
+        disconnect_start: read_wifi_trigger_rule(conn, "disconnect_start")?,
+        disconnect_stop: read_wifi_trigger_rule(conn, "disconnect_stop")?,
+    })
+}
+
+fn read_wifi_trigger_rule(conn: &Connection, name: &str) -> Result<WifiTriggerRule> {
+    let enabled = conn.query_row(
+        "SELECT value FROM network_match_conditions WHERE lower(type) = ?1 ORDER BY sort_order, id LIMIT 1",
+        [format!("wifi_rule_{name}_enabled")],
+        |row| row.get::<_, String>(0),
+    ).optional().map_err(|err| format!("read Wi-Fi rule {name} enabled state failed: {err}"))?
+      .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+      .unwrap_or(false);
+    let ssids = read_wifi_rule_values(conn, &format!("wifi_rule_{name}_ssid"))?;
+    let bssids = read_wifi_rule_values(conn, &format!("wifi_rule_{name}_bssid"))?;
+    Ok(WifiTriggerRule { enabled, ssids, bssids })
+}
+
+fn read_wifi_rule_values(conn: &Connection, condition_type: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT value FROM network_match_conditions WHERE lower(type) = ?1 AND enabled != 0 ORDER BY sort_order, id"
+    ).map_err(|err| format!("read Wi-Fi rule values failed: {err}"))?;
+    let rows = stmt.query_map([condition_type], |row| row.get::<_, String>(0))
+        .map_err(|err| format!("read Wi-Fi rule values failed: {err}"))?;
+    let mut seen = HashSet::new();
+    let mut values = Vec::new();
+    for row in rows {
+        let value = row.map_err(|err| format!("read Wi-Fi rule value failed: {err}"))?.trim().to_string();
+        if !value.is_empty() && seen.insert(value.clone()) { values.push(value); }
+    }
+    Ok(values)
 }
 
 pub(super) fn read_hotspot_settings(conn: &Connection) -> Result<HotspotSettings> {
@@ -250,9 +366,11 @@ pub(super) fn read_network_match_list(
             }
         }
     }
-    if !values.is_empty() || table_exists(conn, primary_table) {
+    if !values.is_empty() {
         return Ok(values);
     }
+    // A v4 migration can create an empty primary table beside populated legacy
+    // wifi_match_* tables. Fall back until the new table has actual entries.
     read_string_list(conn, legacy_table, "value")
 }
 
