@@ -127,12 +127,12 @@ fn main() {
     }
     files.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for file in files { PathBuf::from("/src").join(&file).hash(&mut hasher); fs::read(file).unwrap().hash(&mut hasher); }
+    for file in files { file.hash(&mut hasher); fs::read(file).unwrap().hash(&mut hasher); }
     print!("{:016x}", hasher.finish());
 }
 RS
           rustc "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
-          FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" crates/honk-ebpf/Cargo.toml crates/honk-ebpf-common/Cargo.toml crates/honk-ebpf/Cargo.lock crates/honk-ebpf/.cargo/config.toml crates/honk-ebpf/rust-toolchain.toml crates/honk-ebpf/src crates/honk-ebpf-common/src)"
+          FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
           printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
 
       - name: Start Docker for native ARM64 musl build
