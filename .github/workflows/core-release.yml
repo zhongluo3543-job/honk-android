@@ -127,7 +127,7 @@ fn main() {
     }
     files.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for file in files { PathBuf::from("/src").join(file.strip_prefix("src").unwrap()).hash(&mut hasher); fs::read(file).unwrap().hash(&mut hasher); }
+    for file in files { PathBuf::from("/src").join(&file).hash(&mut hasher); fs::read(file).unwrap().hash(&mut hasher); }
     print!("{:016x}", hasher.finish());
 }
 RS
