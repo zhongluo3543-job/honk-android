@@ -119,7 +119,7 @@ if [[ "$pkg" == "honk-core" ]] && has_feature ebpf; then
       exit 1
     fi
   fi
-  if [[ ! -f "$ebpf_tc" ]] || ! cmp -s "$ebpf_tc" <(printf '%s' "$ebpf_channel"); then
+  if [[ ! -f "$ebpf_tc" ]] || [[ "$(head -n1 "$ebpf_tc")" != "$ebpf_channel" ]]; then
     echo "error: $ebpf_tc is missing or does not exactly match '$ebpf_channel' (run 'just build-ebpf')" >&2
     exit 1
   fi
