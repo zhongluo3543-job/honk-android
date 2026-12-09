@@ -118,6 +118,9 @@ jobs:
           EBPF_TOOLCHAIN: ${{ steps.ebpf.outputs.toolchain }}
         run: |
           set -euo pipefail
+          # Never stamp a cached object as current: force this release's eBPF
+          # object to be rebuilt from the checked-out sources and pinned toolchain.
+          rm -f target/bpfel-unknown-none/release/honk-ebpf target/bpfel-unknown-none/release/honk-ebpf.toolchain
           cargo build --release -Zbuild-std=core --target bpfel-unknown-none
           OBJ=target/bpfel-unknown-none/release/honk-ebpf
           readelf -S "$OBJ" | grep -q '\.BTF'
