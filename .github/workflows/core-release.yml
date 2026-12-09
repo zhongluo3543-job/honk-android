@@ -66,6 +66,12 @@ jobs:
       - name: Set up boxctl Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
 
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils zstd
+          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar-18
+
       - name: Install pinned eBPF toolchain and bpf-linker
         shell: bash
         run: |
@@ -83,12 +89,6 @@ jobs:
           chmod +x "$HOME/.cargo/bin/bpf-linker"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           bpf-linker --version
-
-      - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils zstd
-          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar-18
 
       - name: Install Zig 0.16.0
         run: |
