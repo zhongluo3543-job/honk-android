@@ -219,7 +219,7 @@ jobs:
             "source_commit": "${GITHUB_SHA}",
             "android_architecture": "aarch64",
             "target": "aarch64-unknown-linux-musl",
-            "assets": ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt"]
+            "assets": ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt", "honk-android-runtime-arm64.zip"]
           }
           EOF
           python3 - <<'PY'
