@@ -159,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           DOONA="$(cd src && ci/fetch-doona.sh)"
-          echo "HONK_DOONA_DIR=$PWD/src/$DOONA" >> "$GITHUB_ENV"
+          echo "HONK_DOONA_DIR=$DOONA" >> "$GITHUB_ENV"
 
       - name: Build Android Honk Core with embedded Doona
         env:
