@@ -231,7 +231,7 @@ jobs:
           cat > dist/release-manifest.json <<EOF
           {
             "version": "${{ steps.version.outputs.version }}",
-            "source_repository": "zhongluo3543/honk-android",
+            "source_repository": "zhongluo3543-job/honk-android",
             "source_branch": "core-release-pipeline",
             "source_commit": "${GITHUB_SHA}",
             "android_architecture": "aarch64",
