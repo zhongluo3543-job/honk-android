@@ -46,16 +46,10 @@ pub(super) fn apply_network_control_policy(
 }
 
 pub(super) fn refresh_connected_ip(runner: &Runner, observation: &mut WifiObservation) {
-    if observation.ip.is_some() {
-        return;
-    }
-
-    for attempt in 1..WIFI_IP_RETRIES {
-        thread::sleep(Duration::from_millis(WIFI_IP_RETRY_DELAY_MS));
+    if observation.ip.is_none() {
+        // The address is diagnostic metadata only; never delay a Wi-Fi action
+        // while DHCP/SLAAC is still assigning an address.
         observation.ip = get_wifi_ip(runner, &observation.iface);
-        if observation.ip.is_some() || attempt + 1 >= WIFI_IP_RETRIES {
-            break;
-        }
     }
 }
 

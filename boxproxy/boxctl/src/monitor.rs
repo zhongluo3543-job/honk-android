@@ -29,8 +29,6 @@ use watcher::*;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-const WIFI_IP_RETRIES: usize = 3;
-const WIFI_IP_RETRY_DELAY_MS: u64 = 500;
 const WIFI_EVENT_DEBOUNCE_MS: u64 = 600;
 const WIFI_EVENT_MAX_DEBOUNCE_MS: u64 = 2000;
 const MONITOR_WORKER_ENV: &str = "BOXCTL_MONITOR_WORKER";
