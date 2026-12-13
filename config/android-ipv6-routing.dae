@@ -8,8 +8,7 @@
 # Keep DNS interception: direct(must) applies only to non-DNS traffic here.
 dip(::1/128, fc00::/7, fe80::/10, ff00::/8) && !dport(53) -> direct(must)
 
-# GeoIP data must include IPv6 prefixes for these rules to match. Honk's
-# geoip:cn supports IPv4 and IPv6; final fallback handles all other addresses.
-# Add one or both only if they match the policy you want:
+# Honk's geoip:cn dataset includes IPv4 and IPv6 prefixes. Add this only if
+# domestic IPv6 traffic should bypass the proxy; other public IPv6 continues
+# through the existing routing rules and final fallback.
 # dip(geoip:cn) && !dport(53) -> direct(must)
-# dip(geoip:!cn) -> 海外代理名单
