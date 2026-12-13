@@ -251,11 +251,6 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # A long ARM build can overlap user commits; rebase the version-only
-          # commit onto the branch tip before pushing instead of failing non-FF.
-          git fetch origin core-release-pipeline
-          git rebase origin/core-release-pipeline
           git add src/Cargo.toml src/Cargo.lock
           if git diff --cached --quiet; then
             echo "No version change to commit" >&2
@@ -263,7 +258,11 @@ jobs:
           fi
           git commit -m "chore(core): release v$RELEASE_VERSION [skip ci]"
 
+          # The build can overlap regular branch updates. Rebase the version-only
+          # commit onto the current tip and retry a bounded push on non-FF races.
           for attempt in 1 2 3; do
+            git fetch origin core-release-pipeline
+            git rebase origin/core-release-pipeline
             if git push origin HEAD:core-release-pipeline; then
               break
             fi
@@ -271,8 +270,6 @@ jobs:
               echo "Could not push version commit after rebasing three times" >&2
               exit 1
             fi
-            git fetch origin core-release-pipeline
-            git rebase origin/core-release-pipeline
           done
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
