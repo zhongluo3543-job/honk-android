@@ -337,7 +337,9 @@ routing {
   domain(suffix:google.com, suffix:googleapis.com, suffix:googleusercontent.com, suffix:gstatic.com, suffix:ggpht.com) -> Google
   domain(geosite:merged-webrtc) -> WebRTC
   dip(geoip:merged-webrtc-ip) -> WebRTC
-  dport(19302, 3478, 5349, 10000, 5350) -> WebRTC
+  # STUN/TURN: explicit UDP + TCP ports. These match IPv4 and IPv6 identically.
+  l4proto(udp) && dport(3478, 3479, 3480, 3481, 5349, 5350, 10000, 19302, 19303, 19304, 19305, 19306, 19307, 19308, 19309) -> WebRTC
+  l4proto(tcp) && dport(3478, 3479, 5349, 5350) -> WebRTC
 
   # 3) 广告 / 运营商劫持 / HttpDNS 拦截（MetaCubeX + Surfing AWAvenue + bm7 AdvertisingLite/Hijacking/BlockHttpDNS）
   domain(geosite:merged-ads) -> 广告拦截
