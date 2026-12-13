@@ -1,0 +1,15 @@
+# Optional IPv6 rules for Honk Android. Merge into the TOP of the existing
+# top-level routing block, before broad geo-IP/fallback rules; do not place
+# this block after an existing fallback.
+#
+# This does not enable IPv6 on Android or create a WAN route. The device must
+# already have a usable IPv6 address/default route and Core must bind the WAN.
+#
+# Keep DNS interception: direct(must) applies only to non-DNS traffic here.
+dip(::1/128, fc00::/7, fe80::/10, ff00::/8) && !dport(53) -> direct(must)
+
+# GeoIP data must include IPv6 prefixes for these rules to match. Honk's
+# geoip:cn supports IPv4 and IPv6; final fallback handles all other addresses.
+# Add one or both only if they match the policy you want:
+# dip(geoip:cn) && !dport(53) -> direct(must)
+# dip(geoip:!cn) -> 海外代理名单
