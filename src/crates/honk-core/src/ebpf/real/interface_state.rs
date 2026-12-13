@@ -61,7 +61,9 @@ impl SysctlTracker {
                 plan.bound.iter().any(|(entry, _)| {
                     entry == *name
                         || (honk_config::config::is_auto_interface(entry)
-                            && topology.default_route.as_ref() == Some(*name))
+                            && topology.default_route.as_deref().is_some_and(|routes| {
+                                routes.split('\n').any(|route| route == name.as_str())
+                            }))
                 })
             })
             .find_map(|name| topology.links.iter().find(|link| &link.name == name))
