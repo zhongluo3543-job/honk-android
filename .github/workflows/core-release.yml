@@ -80,6 +80,7 @@ jobs:
           set -euo pipefail
           python3 scripts/apply-android-ipv6-route.py
           cargo test --manifest-path src/Cargo.toml -p honk-config --lib android_ipv6_default_route_tests -- --nocapture
+          cargo test --manifest-path src/Cargo.toml -p honk-core --lib resolved_auto_includes_independent_ipv4_and_ipv6_routes -- --nocapture
 
       - name: Set up boxctl Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
