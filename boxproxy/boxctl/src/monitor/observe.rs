@@ -16,7 +16,10 @@ fn observe_with_iface(runner: &Runner, iface_cache: &mut Option<String>) -> Wifi
     let iface = resolve_wifi_iface(runner, wifi_status.as_deref(), iface_cache);
     let (ssid, bssid) = get_current_link(runner, &iface, wifi_status.as_deref());
     let (connected, ip) = if wifi_status.is_some() {
-        let connected = wifi_status_connected(wifi_status.as_deref(), &ssid, &bssid);
+        let connected = wifi_status_connected(wifi_status.as_deref(), &ssid, &bssid)
+            || run_output(runner, "iw", &["dev", &iface, "link"])
+                .as_deref()
+                .is_some_and(iw_link_connected);
         let ip = connected.then(|| get_wifi_ip(runner, &iface)).flatten();
         (connected, ip)
     } else {
@@ -126,12 +129,7 @@ fn get_current_link(runner: &Runner, iface: &str, wifi_status: Option<&str>) -> 
         if let Some(text) = run_output(runner, "iw", &["dev", iface, "link"]) {
             if option_empty_or(ssid.as_deref(), |value| value == "<unknown ssid>") {
                 ssid = extract_after_prefix(&text, "SSID:").map(|value| {
-                    value
-                        .trim_matches('"')
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
+                    value.trim_matches('"').trim().to_string()
                 });
             }
             if option_empty_or(bssid.as_deref(), |value| value == "<none>") {
@@ -146,12 +144,7 @@ fn get_current_link(runner: &Runner, iface: &str, wifi_status: Option<&str>) -> 
         if let Some(text) = run_output(runner, "iwconfig", &[iface]) {
             if option_empty_or(ssid.as_deref(), |value| value == "<unknown ssid>") {
                 ssid = extract_after_prefix(&text, "ESSID:").map(|value| {
-                    value
-                        .trim_matches('"')
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
+                    value.trim_matches('"').trim().to_string()
                 });
             }
             if option_empty_or(bssid.as_deref(), |value| value == "Not-Associated") {
@@ -172,7 +165,7 @@ fn get_current_link(runner: &Runner, iface: &str, wifi_status: Option<&str>) -> 
 }
 
 pub(super) fn get_wifi_ip(runner: &Runner, iface: &str) -> Option<String> {
-    run_output(runner, "ip", &["addr", "show", iface]).and_then(|text| extract_ipv4(&text))
+    run_output(runner, "ip", &["addr", "show", iface]).and_then(|text| extract_ip_address(&text))
 }
 
 fn wifi_address_present(text: &str) -> bool {
@@ -301,20 +294,35 @@ pub(super) fn extract_after_prefix(text: &str, prefix: &str) -> Option<String> {
     None
 }
 
-pub(super) fn extract_ipv4(text: &str) -> Option<String> {
+pub(super) fn extract_ip_address(text: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("inet ") {
-            return Some(
-                rest.split_whitespace()
-                    .next()?
-                    .split('/')
-                    .next()?
-                    .to_string(),
-            );
+            return Some(rest.split_whitespace().next()?.split('/').next()?.to_string());
+        }
+    }
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.contains(" scope global") {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("inet6 ") else {
+            continue;
+        };
+        let address = rest.split_whitespace().next()?.split('/').next()?;
+        let parsed = address.parse::<std::net::Ipv6Addr>().ok()?;
+        if !parsed.is_unspecified() && !parsed.is_loopback()
+            && !parsed.is_multicast() && !parsed.is_unicast_link_local()
+        {
+            return Some(parsed.to_string());
         }
     }
     None
+}
+
+pub(super) fn iw_link_connected(text: &str) -> bool {
+    text.lines().any(|line| line.trim().starts_with("Connected to "))
 }
 
 pub(super) fn normalize_bssid(raw: String) -> String {
@@ -332,5 +340,46 @@ pub(super) fn option_empty_or(value: Option<&str>, predicate: impl FnOnce(&str) 
     match value {
         Some(value) => predicate(value),
         None => true,
+    }
+}
+
+
+#[cfg(test)]
+mod wifi_observation_tests {
+    use super::{extract_after_prefix, extract_ip_address, iw_link_connected};
+
+    #[test]
+    fn iw_link_fallback_recognizes_connected_and_disconnected_states() {
+        assert!(iw_link_connected("Connected to aa:bb:cc:dd:ee:ff (on wlan0)"));
+        assert!(!iw_link_connected("Not connected."));
+    }
+
+    #[test]
+    fn fallback_ssid_parser_preserves_embedded_spaces() {
+        assert_eq!(
+            extract_after_prefix("SSID: Home Office Network", "SSID:"),
+            Some("Home Office Network".to_string())
+        );
+    }
+
+    #[test]
+    fn address_observation_supports_ipv6_only_wifi() {
+        assert_eq!(
+            extract_ip_address("inet6 2001:db8::1234/64 scope global dynamic"),
+            Some("2001:db8::1234".to_string())
+        );
+    }
+
+    #[test]
+    fn address_observation_prefers_ipv4_on_dual_stack() {
+        assert_eq!(
+            extract_ip_address("inet 192.0.2.10/24 scope global\\ninet6 2001:db8::1234/64 scope global"),
+            Some("192.0.2.10".to_string())
+        );
+    }
+
+    #[test]
+    fn address_observation_ignores_link_local_ipv6() {
+        assert_eq!(extract_ip_address("inet6 fe80::1/64 scope link"), None);
     }
 }

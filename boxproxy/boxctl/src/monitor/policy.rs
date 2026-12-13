@@ -14,18 +14,10 @@ pub(super) fn apply_network_control_policy(
     }
 
     if observation.connected {
+        // SSID/BSSID association is sufficient to apply Wi-Fi policy. Do not
+        // wait for IPv4: IPv6-only and delayed-DHCP networks must still trigger
+        // connect actions. The address is diagnostic/state metadata only.
         refresh_connected_ip(runner, &mut observation);
-        if observation.ip.is_none() {
-            control_log_key(
-                config,
-                LogKey::WifiPending,
-                &[observation_arg(&observation)],
-            );
-            return Ok(NetworkPolicyResult {
-                observation,
-                handled: false,
-            });
-        }
     }
 
     if let Some(should_enable) = wifi_policy_action(config, &observation) {
