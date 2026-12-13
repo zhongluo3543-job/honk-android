@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: honk-android-core-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-release:
