@@ -224,9 +224,8 @@ pub fn is_auto_interface(name: &str) -> bool {
 }
 
 /// Host CIDRs (`addr/32`, `addr/128`) for every global-scoped address on
-/// `iface`. An auto entry (see [`is_auto_interface`]) resolves through the
-/// lowest-metric IPv4 default route. Missing or unresolved interfaces yield an
-/// empty list.
+/// `iface`. An auto entry (see [`is_auto_interface`]) includes the independently
+/// selected IPv4 and IPv6 default-route interfaces. Missing routes yield an empty list.
 fn interface_host_cidrs(iface: &str) -> Vec<String> {
     let iface = iface.trim();
     let interface_names = if is_auto_interface(iface) {
