@@ -28,7 +28,7 @@ fn observe_with_iface(runner: &Runner, iface_cache: &mut Option<String>) -> Wifi
             .as_deref()
             .map(wifi_address_present)
             .unwrap_or(false);
-        let ip = address.as_deref().and_then(extract_ipv4);
+        let ip = address.as_deref().and_then(extract_ip_address);
         (connected, ip)
     };
 
