@@ -15,6 +15,7 @@ on:
       - "patches/honk-android.patch"
       - "build.sh"
       - "build-boxctl.sh"
+      - ".github/workflows/core-release.yml"
 
 permissions:
   contents: write
