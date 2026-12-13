@@ -12,6 +12,7 @@ on:
     branches: [core-release-pipeline]
     paths:
       - "src/**"
+      - "scripts/apply-android-ipv6-route.py"
       - "patches/honk-android.patch"
       - "build.sh"
       - "build-boxctl.sh"
@@ -75,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/apply-android-ipv6-route.py
-          cargo test --manifest-path src/Cargo.toml -p honk-config --lib config::android_ipv6_default_route_tests
+          cargo test --manifest-path src/Cargo.toml -p honk-config --lib android_ipv6_default_route_tests -- --nocapture
 
       - name: Set up boxctl Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
