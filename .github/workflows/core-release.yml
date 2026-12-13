@@ -70,6 +70,13 @@ jobs:
           toolchain: 1.100.0
           targets: aarch64-unknown-linux-musl
 
+      - name: Apply and test Android IPv6-only default-route detection
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/apply-android-ipv6-route.py
+          cargo test --manifest-path src/Cargo.toml -p honk-config --lib config::android_ipv6_default_route_tests
+
       - name: Set up boxctl Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
 
