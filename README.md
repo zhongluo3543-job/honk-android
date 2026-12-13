@@ -11,70 +11,52 @@
 | 模块 | 状态与说明 |
 | --- | --- |
 | **Android GKI 6.1+ / 6.6+ eBPF 数据面** | 全部 8 个 L2/L3 TC 分类器 + 6 个根 cgroup 程序 + `daens` `sk_lookup` + `freplace` 路由扩展通过 GKI 6.1+ / 6.6+ Verifier；6.6+ 保持原生 TCX，6.1–6.5 自动回退 Netlink `clsact`/`cls_bpf` 并支持 BTF map-in-map 路由描述符（详见 [`ANDROID-DATAPATH.md`](./ANDROID-DATAPATH.md)） |
-| **Android 网络栈自适配** | 启动时自动将根 cgroup legacy BPF 钩子无损升级为 `BPF_F_ALLOW_MULTI`；`DAE_BYPASS_MARK=0x10000000` 叠加 `sk->sk_mark` 旁路与 `TC_ACT_UNSPEC` 直连放行，免疫高通蜂窝 `qcom_qos_reset_POSTROUTING` 抹标并保留 QoS 标记；`wan_interface: auto` 优先经 UDP `connect()` 求值 Android `ip rule` 并监听 `RTMGRP_IPV4/IPV6_RULE` 动态跟踪 5G 蜂窝 / Wi-Fi 切换 |
-| **完整 UDP / QUIC 透明代理 & 内核追踪** | 支持完整 UDP / HTTP3 (QUIC) 透明转发、节点评分 QUIC 探测，并新增 ARM64 `kprobe`/`kretprobe` 内核 UDP 接收跟踪回退（解决 GKI 6.1+ / 6.6+ `fentry` `ENOTSUPP` 问题） |
-| **数据路径实时健康校验** | 通过 `BPF_PROG_QUERY` 与 Netlink `cls_bpf` 实时核查 cgroup、`daens` `sk_lookup` 与 TC 链，Doona 面板数据路径完整显示 **`活动 / 已附加 / 健康`** |
-| **与官方原版 BoxProxy 完美共存** | 独立包名 **`com.boxproxy.honk`**（桌面名称 **`BoxProxy Honk`**，快捷磁贴 **`Box Honk`**，独立自启脚本 `/data/adb/service.d/boxproxy-honk.sh` 与独立沙盒目录 `/data/user/0/com.boxproxy.honk/files/box`），**无需卸载官方原版 `com.boxproxy.box`** |
-| **前后端分离纯 Rust 托管后端** | 在保持原版 BoxProxy `v274` Jetpack Compose / Miuix UI 零改动的前提下，通过 9 处非 UI 窄口与 `classes2.dex` SDK 对接应用托管子进程 `libboxproxyd.so`（静态 ARM64 musl，4KB 页对齐、W^X 合规、无外置守护与 `backend.json`），全面接管 Root 命令执行、Clash HTTP+WS 反代、6 表历史采样、配置/规则集/订阅解析、沙盒文件/日志与流式 ZIP 备份（详见 [`boxproxy/docs/DECOUPLED-ARCHITECTURE.md`](./boxproxy/docs/DECOUPLED-ARCHITECTURE.md)） |
-| **双面板无缝协同** | 同时启用本机 `Clash API`（`127.0.0.1:9090`，驱动 BoxProxy 原生「面板」页）与内嵌 **Doona 原生面板**（`0.1.0-rc.8` / `2e43b66`，`http://127.0.0.1:9527/ui/`，BoxProxy 首页点击「WebUI」免密直连；支持配置读写、`--store db` 修订历史、规则模式下「节点策略选择」联动总策略组、代理链与组出口节点编辑、全部 8 项内存与独立 cgroup 遥测指标、地理数据更新及 **核心在线检测更新与热重启**） |
-| **双端核心在线更新** | 内核 Native API `/api/v1/x-honk/core/update`（Doona **设置 → 核心更新**）与 `BoxProxy Honk` **工具 → 更新核心** 均原生对接 `Wcoom/honk-android` GitHub Releases，支持 SHA-256 与 ELF64 校验后原子替换并分离自重启 |
-| **DNS 双栈容错与规范兼容** | 修复 DNS 响应 QNAME 大小写敏感校验缺陷（RFC 1035/4343）；`asis` 域名支持正缓存复用与 `bootstrap`/`fallback` 核验消除 `0ms SERVFAIL`、`400ms`/`1200ms` 阶梯 UDP 重传、DoH HTTP/2 PING（25s/5s）保活与 Bootstrap 40% `fallback_resolver` 预算预留 |
-| **USB 共享网络免劫持** | 内核 `wan_egress_l3` 自动放行 `rndis0`/`ncm0`/`usb0` 转发包，默认配置放行 `dnsmasq`，开启 USB 热点不劫持宿主电脑流量 |
+| **Android 网络栈自适配** | 启动时自动将根 cgroup legacy BPF 钩子无损升级为 `BPF_F_ALLOW_MULTI`；`DAE_BYPASS_MARK=0x10000000` 叠加 `sk->sk_mark` 旁路与 `TC_ACT_UNSPEC` 直连放行；`wan_interface: auto` 动态跟踪 Android 5G 蜂窝 / Wi-Fi 路由 |
+| **完整 UDP / QUIC 透明代理** | 支持完整 UDP / HTTP3 (QUIC) 透明转发与 Android 内核 UDP 接收跟踪回退 |
+| **数据路径实时健康校验** | 通过 `BPF_PROG_QUERY` 与 Netlink 实时核查 eBPF 附加状态 |
+| **双面板协同** | 内置 Doona 原生面板，支持配置读写、`--store db` 修订历史、遥测与核心更新 |
+| **双端核心在线更新** | Doona 与 BoxProxy Honk 更新入口对接本仓库 GitHub Releases，下载后校验 SHA-256 与 ELF64 架构 |
 
 ---
 
-## 快速安装（正式版 Release）
+## 发布与 Android App
 
-请前往 **[GitHub Releases](https://github.com/Wcoom/honk-android/releases/latest)** 下载正式版预编译成品：
+Core Release 由本仓库 `core-release-pipeline` 上的 GitHub Actions 构建并发布：
 
-- **人类零基础图文级分步教程**：请阅读 **[`GUIDE.md`](./GUIDE.md)**
-- **AI 助手全自动部署 Skill**：请将 **[`skill/honk-android/SKILL.md`](./skill/honk-android/SKILL.md)** 提供给 Antigravity / Claude Code / Cursor / Codex / Gemini CLI，即可自动完成环境体检、配置迁移、推送安装与全链路验证。
+**[下载最新 Core Release](https://github.com/zhongluo3543-job/honk-android/releases/latest)**
 
-### Release 资产说明
+Android ARM64 控制 App 是独立仓库 [`zhongluo3543-job/Honk-Android-App`](https://github.com/zhongluo3543-job/Honk-Android-App)，由它自己的 GitHub Actions 构建。App 不把 Core 二进制打入 APK；安装后可通过 Core Release API 在线导入，也可导入符合下列契约的本地 ZIP。
 
 | 文件 | 说明 |
 | --- | --- |
-| `honk-android-release-v1.0.13-arm64.tar.gz` | 完整正式版一体包（含二进制、重构纯 Rust 托管后端共存版 APK、原生 `direct(must)` 配置模板、指南、AI Skill、补丁与校验和） |
-| `honk-android-arm64` | 静态链接 `aarch64-unknown-linux-musl` 的 `honk-core`（支持 GKI 6.1+ / 6.6+，基于上游 `8b0687bc`，含高通蜂窝 `sk->sk_mark` 旁路与直连 `TC_ACT_UNSPEC` 修复、WAN/LAN 原生 `direct(must)` UDP 过期续传、`MaybeUninit` UB 与非 Android cgroup 门控修复、`asis` SNI 核验去 `0ms SERVFAIL`、DoH H2 PING 保活、Android `ip rule` 切网监听、独立 cgroup 内存遥测、核心在线更新与 Doona `2e43b66` 前端） |
-| `boxctl-android-arm64` | 纯 Rust 静态编译 `boxctl`（适配 `honk` / `meow` 核心、`ebpf` 模式、`network-match` 策略、`boot` 自启、独立 `/honk` cgroup、`clashapi_history` 6 表统计与 `com.boxproxy.honk` 共存目录） |
-| `BoxProxy-honk-arm64.apk` | 基于官方新版 BoxProxy (`26.11.30.925e14a` / `v274`) 前后端分离纯 Rust 托管后端版（零 UI 改动，内嵌 `libboxproxyd.so` + `classes2.dex` + 纯 Rust `boxctl`/`boxbpf`），独立包名 **`com.boxproxy.honk`**（`BoxProxy Honk`），同签名证书支持 `adb install -r` 免卸载覆盖升级并与官方原版共存 |
-| `config.example.dae` | 脱敏后的 Android 全功能 7 源融合分流配置模板（国内域名/App/IP 全面采用 `direct(must) && !dport(53)` 内核原生直连，前置 `dport(853)` 防私人 DNS 穿透，含去广告、WebRTC 防泄漏、抖音 CDN UDP DNS 优化及 `Wcoom/honk-rules-dat` 云端自动拉取） |
-| `SHA256SUMS.txt` | 所有发布产物的 SHA-256 校验值 |
+| `honk-android-arm64` | ARM64 Core 可执行文件 |
+| `boxctl` | Core 服务与路由生命周期管理工具 |
+| `boxbpf` | eBPF 辅助工具 |
+| `config.example.dae` | Android 配置模板 |
+| `SHA256SUMS.txt` | 上述文件的 SHA-256 清单 |
+| `honk-android-runtime-arm64.zip` | 包含上述五个文件，均位于 ZIP 根目录 |
+
+Release 发布工作流会验证二进制为 ELF64/AArch64，生成清单，并上传独立资产和 ZIP。App 导入器按资产名下载，验证 SHA-256 与 ELF 架构后才部署至设备。
 
 ---
 
-## 从源码交叉编译
+## 从源码构建
 
-### 环境依赖（Linux x86_64 宿主）
+Core Release 是通过 GitHub Actions 在 GitHub-hosted ARM runner 上构建，不依赖个人或项目服务器。也可以在配置了 Rust 1.100.0、Rust 1.99.1、eBPF nightly、Docker、Node.js 22 和 Android 交叉编译依赖的 Linux 环境从源码构建。
 
-- Rust 工具链 `1.100.0` + target `aarch64-unknown-linux-musl`（eBPF 重编需 `nightly` + `rust-src` + `bpf-linker`）
-- `zig`（默认读取 `/usr/lib/zig0.16/lib` 头文件，可通过环境变量 `ZIG_LIB` 覆盖）
-- `cmake`、`llvm-ar-18`、`curl`
-
-### 1. 一键编译 `honk-core`（含内嵌 Doona 原生面板）
+### 1. 构建 `honk-core`
 
 ```bash
-# 自动编译内置 webui/（标准版 + Lite）并静态链接 honk-core；如需改用远端预构建资源可设 FETCH_DOONA=1
 ./build.sh
-# 产物：src/target/aarch64-unknown-linux-musl/release/honk-core
 ```
 
-### 2. 一键编译 `boxproxy` 纯 Rust 后端组件（`boxctl` / `boxbpf` / `boxproxyd`）
+### 2. 构建 `boxctl` / `boxbpf`
 
 ```bash
 ./build-boxctl.sh
-# 产物：boxproxy/target/aarch64-unknown-linux-musl/release/{boxctl,boxbpf,boxproxyd}
 ```
 
-### 3. 一键构建并签名发行版 `BoxProxy-honk-arm64.apk`
-
-```bash
-# 基于 com.boxproxy.honk v274 底座注入纯 Rust 后端与 classes2.dex（默认沿用 v1.0.1-v1.0.11 同签名证书，支持 adb install -r 覆盖升级）
-UPSTREAM_APK=/path/to/BoxProxy-honk-v274.apk ./build-boxproxy-apk.sh
-# 产物：boxproxy/dist/BoxProxy-honk-arm64.apk
-```
-
-### 4. 重新编译 eBPF 对象（仅修改 `src/crates/honk-ebpf` 时需要）
+### 3. 重新编译 eBPF 对象（仅修改 eBPF crate 时）
 
 ```bash
 cd src/crates/honk-ebpf
@@ -89,28 +71,17 @@ cp target/bpfel-unknown-none/release/honk-ebpf ../../target/honk-core.o
 
 ```text
 honk-android/
-├── src/                  honk 完整源码（同步上游 main 8b0687bc）+ Android 全功能适配
-├── webui/                嵌入式 Doona 原生前端（同步上游 Zakkaus/doona 2e43b66 + 内存/更新扩展）
-├── boxproxy/             boxproxy 纯 Rust 后端工作区（boxbpf-rs / boxctl / boxproxy-backend / boxproxyd + frontend-sdk + Smali 挂钩脚本）
-├── toolchain/            zig + rust-lld 的 aarch64-linux-musl 交叉编译包装器
-├── lib/                  静态链接所需的 aarch64 libc++ / libc++abi / compiler_rt 归档
-├── config/               脱敏后的 Android 推荐配置模板（config.example.dae）
-├── patches/              相对上游基线导出的独立补丁文件（honk-android.patch / boxctl-honk.patch）
-├── skill/honk-android/   标准化 AI Agent 自动部署与排障 Skill（含一键部署脚本）
-├── build.sh              一键交叉编译 honk-core
-├── build-boxctl.sh       一键交叉编译 boxctl / boxbpf / boxproxyd
-├── build-boxproxy-apk.sh 一键构建并签名发行版 BoxProxy-honk-arm64.apk
-├── vtest.sh              手机端快速验证 eBPF Verifier 辅助脚本
-├── stackmap.py           静态分析 eBPF 调用链栈深与指令数工具
-├── setup-cgroup.sh       手工升级根 cgroup legacy BPF 钩子备用脚本（已内置进 honk-core）
-├── GUIDE.md              人类使用与部署完全指南
-├── ANDROID-DATAPATH.md   Android GKI 6.6 eBPF Verifier 卡点根因与解法分析
-├── PATCHES.md            对上游 honk 的改动技术清单
-├── PROGRESS.md           完整研发、压测与验证记录
-└── CHANGELOG.md          版本发布日志
+├── src/                  Honk 核心源码与 Android 适配
+├── webui/                嵌入式 Doona 前端
+├── boxproxy/             boxctl / boxbpf 及托管后端工作区
+├── config/               Android 推荐配置模板
+├── patches/              上游适配补丁
+├── build.sh              构建 honk-core
+├── build-boxctl.sh       构建 boxctl / boxbpf / boxproxyd
+├── .github/workflows/    Core Release 构建和发布
+├── GUIDE.md              部署与排障指南
+└── ANDROID-DATAPATH.md   Android eBPF 数据路径说明
 ```
-
----
 
 ## 致谢与开源协议
 
