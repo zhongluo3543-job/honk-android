@@ -386,6 +386,23 @@ fn resolved_auto_follows_default_route_and_dedups() {
 }
 
 #[test]
+fn resolved_auto_includes_independent_ipv4_and_ipv6_routes() {
+    let mut topo = topology(&[base()]);
+    topo.default_route = Some(["ens3", "eth1"].join("\n"));
+    let plan = planned(&["auto"], &[], &topo);
+    assert_eq!(plan.lan, ["ens3", "eth1"]);
+    assert_eq!(
+        set(&plan),
+        [
+            "2 in lan_ingress_l2",
+            "2 eg lan_egress_l2",
+            "3 in lan_ingress_l2",
+            "3 eg lan_egress_l2",
+        ]
+    );
+}
+
+#[test]
 fn absent_names_are_unbound_and_not_bound_entries() {
     let plan = run(&["nope", "ens3"], &["eth1"], &[base()]);
     assert_eq!(plan.unbound, [("nope".to_string(), UnboundReason::Absent)]);
