@@ -373,7 +373,7 @@ mod wifi_observation_tests {
     #[test]
     fn address_observation_prefers_ipv4_on_dual_stack() {
         assert_eq!(
-            extract_ip_address("inet 192.0.2.10/24 scope global\\ninet6 2001:db8::1234/64 scope global"),
+            extract_ip_address("inet 192.0.2.10/24 scope global\ninet6 2001:db8::1234/64 scope global"),
             Some("192.0.2.10".to_string())
         );
     }
