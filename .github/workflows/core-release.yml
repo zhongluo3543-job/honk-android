@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Optional Core version; blank increments the patch version automatically"
+        description: "Optional Core version; blank increments the latest release tag"
         required: false
         default: ""
         type: string
@@ -35,6 +35,7 @@ jobs:
         with:
           ref: core-release-pipeline
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Validate and set release version
         id: version
@@ -43,20 +44,19 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
-          CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' src/Cargo.toml | head -n1)"
+          LATEST_TAG="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n1)"
+          CURRENT="${LATEST_TAG#v}"
+          if [ -z "$CURRENT" ]; then CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' src/Cargo.toml | head -n1)"; fi
           test -n "$CURRENT"
           RELEASE_VERSION="$REQUESTED_VERSION"
           if [ -z "$RELEASE_VERSION" ]; then
             IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT"
             RELEASE_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
           fi
-          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "release_version must be numeric semver, for example 0.1.1" >&2
-            exit 1
-          }
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_version must be numeric semver" >&2; exit 1; }
           HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$RELEASE_VERSION" | sort -V | tail -n1)"
           if [ "$HIGHEST" != "$RELEASE_VERSION" ] || [ "$CURRENT" = "$RELEASE_VERSION" ]; then
-            echo "Requested version $RELEASE_VERSION must be greater than current source version $CURRENT" >&2
+            echo "Requested version $RELEASE_VERSION must be greater than latest release $CURRENT" >&2
             exit 1
           fi
           python3 - "$RELEASE_VERSION" <<'PY'
@@ -68,7 +68,6 @@ jobs:
           path.write_text(updated)
           PY
           echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "previous_version=$CURRENT" >> "$GITHUB_OUTPUT"
 
       - name: Set up Rust Core toolchain
         uses: dtolnay/rust-toolchain@master
@@ -95,9 +94,7 @@ jobs:
           echo "toolchain=$EBPF_TOOLCHAIN" >> "$GITHUB_OUTPUT"
           rustup toolchain install "$EBPF_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
           source src/.github/ci/pins.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
-            -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-aarch64-unknown-linux-musl.tar.zst"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpf-linker.tar.zst" "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-aarch64-unknown-linux-musl.tar.zst"
           echo "d09ddd83303e9ab1443f51e0e284680154009646a3ce141c63d838ee61b73eb9  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
           mkdir -p "$HOME/.cargo/bin"
           zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$HOME/.cargo/bin"
@@ -122,45 +119,10 @@ jobs:
           cargo build --release -Zbuild-std=core --target bpfel-unknown-none
           OBJ=target/bpfel-unknown-none/release/honk-ebpf
           readelf -S "$OBJ" | grep -q '\.BTF'
-          cat > "$RUNNER_TEMP/ebpf-fingerprint.rs" <<'RS'
-          use std::{env, fs, hash::{Hash, Hasher}, path::PathBuf};
-          fn main() {
-              let workspace = PathBuf::from(env::var("GITHUB_WORKSPACE").unwrap()).join("src");
-              let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-              let mut pending: Vec<(PathBuf, PathBuf)> = env::args_os().skip(1).map(|arg| {
-                  let logical = PathBuf::from(arg);
-                  let relative = logical.strip_prefix("/src").expect("fingerprint paths must be rooted at /src");
-                  let actual = workspace.join(relative);
-                  (logical, actual)
-              }).collect();
-              while let Some((logical, actual)) = pending.pop() {
-                  if actual.is_dir() {
-                      for entry in fs::read_dir(&actual).unwrap() {
-                          let entry = entry.unwrap();
-                          pending.push((logical.join(entry.file_name()), entry.path()));
-                      }
-                  } else if actual.is_file() {
-                      files.push((logical, actual));
-                  } else {
-                      panic!("missing fingerprint input: {}", actual.display());
-                  }
-              }
-              files.sort_by(|left, right| left.0.cmp(&right.0));
-              let mut hasher = std::collections::hash_map::DefaultHasher::new();
-              for (logical, actual) in files {
-                  logical.hash(&mut hasher);
-                  fs::read(actual).unwrap().hash(&mut hasher);
-              }
-              print!("{:016x}", hasher.finish());
-          }
-          RS
-          rustc +1.100.0 "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
-          FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
-          printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
+          printf '%s\n' "$EBPF_TOOLCHAIN" > "$OBJ.toolchain"
 
       - name: Start Docker for native ARM64 musl build
         run: |
-          set -euo pipefail
           sudo systemctl start docker
           docker version
 
@@ -181,8 +143,7 @@ jobs:
           set -euo pipefail
           export CC_aarch64_unknown_linux_musl=musl-gcc
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
-          cargo +1.99.1 build --manifest-path boxproxy/Cargo.toml --release \
-            --target aarch64-unknown-linux-musl -p boxctl -p boxbpf-rs
+          cargo +1.99.1 build --manifest-path boxproxy/Cargo.toml --release --target aarch64-unknown-linux-musl -p boxctl -p boxbpf-rs
           test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxctl
           test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf
 
@@ -202,14 +163,12 @@ jobs:
           test ! -e src/.git
           printf 'gitdir: %s/.git\n' "$GITHUB_WORKSPACE" > src/.git
           trap 'rm -f src/.git' EXIT
-          GITHUB_REF="refs/tags/v$RELEASE_VERSION" bash src/ci/build-musl.sh honk-core \
-            --no-default-features --features ebpf,rprx,clash-api,native-ui,jemalloc
+          GITHUB_REF="refs/tags/v$RELEASE_VERSION" bash src/ci/build-musl.sh honk-core --no-default-features --features ebpf,rprx,clash-api,native-ui,jemalloc
           test -s src/target/aarch64-unknown-linux-musl/release/honk-core
           CORE_VERSION="$(src/target/aarch64-unknown-linux-musl/release/honk-core --version)"
           test "$CORE_VERSION" = "honk-core v$RELEASE_VERSION"
 
       - name: Verify and package Core Release assets
-        id: package
         shell: bash
         run: |
           set -euo pipefail
@@ -243,43 +202,12 @@ jobs:
                   archive.write(Path("dist") / name, arcname=name)
           PY
 
-      - name: Commit release version to Core branch
-        id: commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/Cargo.toml src/Cargo.lock
-          if git diff --cached --quiet; then
-            echo "No version change to commit" >&2
-            exit 1
-          fi
-          git commit -m "chore(core): release v$RELEASE_VERSION [skip ci]"
-
-          # The build can overlap regular branch updates. Rebase the version-only
-          # commit onto the current tip and retry a bounded push on non-FF races.
-          for attempt in 1 2 3; do
-            git fetch origin core-release-pipeline
-            git rebase origin/core-release-pipeline
-            if git push origin HEAD:core-release-pipeline; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Could not push version commit after rebasing three times" >&2
-              exit 1
-            fi
-          done
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Publish Android Core GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
           name: Honk Android Core v${{ steps.version.outputs.version }}
-          target_commitish: ${{ steps.commit.outputs.commit_sha }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
           make_latest: true
           files: |
