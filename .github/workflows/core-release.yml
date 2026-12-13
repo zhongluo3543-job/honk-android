@@ -12,8 +12,11 @@ on:
     branches: [core-release-pipeline]
     paths:
       - "src/**"
-      - "scripts/apply-android-ipv6-route.py"
-      - "patches/honk-android.patch"
+      - "boxproxy/**"
+      - "config/**"
+      - "scripts/**"
+      - "patches/**"
+      - "webui/**"
       - "build.sh"
       - "build-boxctl.sh"
       - ".github/workflows/core-release.yml"
