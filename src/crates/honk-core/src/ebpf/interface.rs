@@ -192,8 +192,8 @@ fn refusal(root: &LinkSnapshot) -> Option<RefusedReason> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Topology {
     pub links: Vec<LinkSnapshot>,
-    /// Interface of the lowest-metric IPv4 default route; only read (and only
-    /// meaningful) when some configured entry is `auto`.
+    /// Independently selected IPv4 and IPv6 default-route interfaces, joined
+    /// with newlines; only read when some configured entry is `auto`.
     pub default_route: Option<String>,
 }
 
