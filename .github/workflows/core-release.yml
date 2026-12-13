@@ -34,10 +34,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     steps:
-      - name: Checkout Core release branch
+      - name: Checkout Core release commit
         uses: actions/checkout@v7
         with:
-          ref: core-release-pipeline
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
 
