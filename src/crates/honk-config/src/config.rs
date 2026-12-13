@@ -282,13 +282,12 @@ fn interface_host_cidrs(iface: &str) -> Vec<String> {
     cidrs
 }
 
-/// Interface owning the lowest-metric IPv4 default route.
+/// Independently selected IPv4 and IPv6 default-route interfaces.
 ///
-/// [honk-android] Android puts default routes in per-network policy tables
-/// (e.g. table 1021 for rmnet_data2, table 1029 for wlan0) while the main
-/// table (`/proc/net/route`) has no 0.0.0.0/0 entry. When `/proc/net/route`
-/// has no default route, probe the kernel routing policy via a connected
-/// UDP socket + `getsockname()` + `getifaddrs()`.
+/// Android keeps defaults in per-network policy tables; IPv4 and IPv6 may
+/// select different interfaces while Wi-Fi and cellular are both connected.
+/// Probe each family through the kernel routing policy and map the selected
+/// source address back to its interface.
 pub fn default_route_interfaces() -> Vec<String> {
     let mut routes = Vec::with_capacity(2);
     let ipv4 = std::fs::read_to_string("/proc/net/route")
