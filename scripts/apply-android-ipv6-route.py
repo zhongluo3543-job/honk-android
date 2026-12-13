@@ -1,29 +1,17 @@
 from pathlib import Path
 
-path = Path("src/crates/honk-config/src/config.rs")
-text = path.read_text()
+config_path = Path("src/crates/honk-config/src/config.rs")
+text = config_path.read_text()
 
-def replace_once(old: str, new: str) -> None:
-    global text
-    count = text.count(old)
+
+def replace_once(source: str, old: str, new: str) -> str:
+    count = source.count(old)
     if count != 1:
         raise SystemExit(f"expected exactly one source anchor, found {count}: {old[:100]!r}")
-    text = text.replace(old, new, 1)
+    return source.replace(old, new, 1)
+
 
 old_probe = '''pub fn default_route_interface_by_socket_probe() -> Option<String> {
-    if let Some(iface) = probe_default_interface_via_udp_connect() {
-        return Some(iface);
-    }
-    if let Ok(trie) = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
-        .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie"))
-        && let Some(ifindex) = parse_android_netd_default_ifindex(&trie)
-        && let Some(name) = ifindex_to_name(ifindex)
-    {
-        return Some(name);
-    }
-    None
-}'''
-new_probe = '''pub fn default_route_interface_by_socket_probe() -> Option<String> {
     if let Some(iface) = probe_default_interface_via_udp_connect() {
         return Some(iface);
     }
@@ -39,100 +27,98 @@ new_probe = '''pub fn default_route_interface_by_socket_probe() -> Option<String
     }
     None
 }'''
-replace_once(old_probe, new_probe)
-
-anchor = '''/// Extract the interface index from Android netd's per-network routing tables'''
-insert = '''/// Probe IPv6 policy routing when no usable IPv4 route exists. UDP connect does
-/// not transmit; getsockname reports the source selected by active kernel rules.
-fn probe_default_interface_via_udp_connect_v6() -> Option<String> {
-    use std::net::{SocketAddr, UdpSocket};
-
-    for target in ["[2001:4860:4860::8888]:53", "[2606:4700:4700::1111]:53"] {
-        let Ok(target) = target.parse::<SocketAddr>() else { continue };
-        let Ok(socket) = UdpSocket::bind("[::]:0") else { return None };
-        if socket.connect(target).is_err() { continue; }
-        let Ok(SocketAddr::V6(local)) = socket.local_addr() else { continue };
-        let source = *local.ip();
-        if usable_ipv6_route_source(&source)
-            && let Some(interface) = interface_for_ipv6_address(source)
-        {
-            return Some(interface);
-        }
+new_probe = '''pub fn default_route_interface_v4_by_socket_probe() -> Option<String> {
+    if let Some(iface) = probe_default_interface_via_udp_connect() {
+        return Some(iface);
     }
-    None
+    let trie = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
+        .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie")).ok()?;
+    let ifindex = parse_android_netd_default_ifindex(&trie)?;
+    ifindex_to_name(ifindex)
 }
 
-fn usable_ipv6_route_source(address: &std::net::Ipv6Addr) -> bool {
-    !address.is_unspecified() && !address.is_loopback()
-        && !address.is_multicast() && !address.is_unicast_link_local()
+pub fn default_route_interface_v6_by_socket_probe() -> Option<String> {
+    probe_default_interface_via_udp_connect_v6()
 }
 
-fn usable_route_interface_name(name: &str) -> bool {
-    !name.is_empty() && name != "lo" && name != "dummy0" && !name.starts_with("dae")
-}
+pub fn default_route_interface_by_socket_probe() -> Option<String> {
+    default_route_interface_v4_by_socket_probe()
+        .or_else(default_route_interface_v6_by_socket_probe)
+}'''
+if old_probe in text:
+    text = replace_once(text, old_probe, new_probe)
+elif "pub fn default_route_interface_v4_by_socket_probe()" not in text:
+    raise SystemExit("default route probe anchor not found")
+config_path.write_text(text)
 
-fn interface_for_ipv6_address(address: std::net::Ipv6Addr) -> Option<String> {
-    let wanted = address.octets();
-    // SAFETY: getifaddrs returns a linked list freed before returning; AF_INET6
-    // addresses are read only after checking the family and the pointer.
-    unsafe {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) != 0 { return None; }
-        let mut found = None;
-        let mut current = head;
-        while !current.is_null() {
-            let entry = &*current;
-            if !entry.ifa_addr.is_null()
-                && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET6
-            {
-                let source = (*(entry.ifa_addr as *const libc::sockaddr_in6)).sin6_addr.s6_addr;
-                if source == wanted {
-                    let name = std::ffi::CStr::from_ptr(entry.ifa_name)
-                        .to_string_lossy().into_owned();
-                    if usable_route_interface_name(&name) { found = Some(name); break; }
+interface_path = Path("src/crates/honk-core/src/ebpf/interface.rs")
+text = interface_path.read_text()
+old_route = '''        default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
+            .or_else(honk_config::config::default_route_interface_by_socket_probe)
+            .or_else(|| {
+                let trie = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
+                    .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie"))
+                    .ok()?;
+                let ifindex = honk_config::config::parse_android_netd_default_ifindex(&trie)?;
+                links
+                    .iter()
+                    .find(|l| l.ifindex.get() == ifindex)
+                    .map(|l| l.name.clone())
+            })'''
+new_route = '''        let ipv4 = default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
+            .or_else(honk_config::config::default_route_interface_v4_by_socket_probe);
+        let ipv6 = honk_config::config::default_route_interface_v6_by_socket_probe();
+        match (ipv4, ipv6) {
+            (Some(v4), Some(v6)) if v4 != v6 => Some(format!("{v4}\\n{v6}")),
+            (Some(v4), _) => Some(v4),
+            (None, Some(v6)) => Some(v6),
+            (None, None) => None,
+        }'''
+text = replace_once(text, old_route, new_route)
+old_resolve = '''        let name = if is_auto_interface(entry) {
+            match default_route {
+                Some(name) => name,
+                None => {
+                    note_unbound(unbound, entry, UnboundReason::AutoUnresolved);
+                    continue;
                 }
             }
-            current = entry.ifa_next;
+        } else {
+            entry.as_str()
+        };
+        if !resolved.iter().any(|(existing, _)| existing == name) {
+            resolved.push((name.to_string(), entry.clone()));
+        }'''
+new_resolve = '''        if is_auto_interface(entry) {
+            let mut found = false;
+            if let Some(routes) = default_route {
+                for name in routes.split('\\n').filter(|name| !name.is_empty()) {
+                    found = true;
+                    if !resolved.iter().any(|(existing, _)| existing == name) {
+                        resolved.push((name.to_string(), entry.clone()));
+                    }
+                }
+            }
+            if !found {
+                note_unbound(unbound, entry, UnboundReason::AutoUnresolved);
+            }
+            continue;
         }
-        libc::freeifaddrs(head);
-        found
-    }
-}
+        let name = entry.as_str();
+        if !resolved.iter().any(|(existing, _)| existing == name) {
+            resolved.push((name.to_string(), entry.clone()));
+        }'''
+text = replace_once(text, old_resolve, new_resolve)
+interface_path.write_text(text)
 
-#[cfg(test)]
-mod android_ipv6_default_route_tests {
-    use super::{usable_ipv6_route_source, usable_route_interface_name};
-    use std::net::Ipv6Addr;
-
-    #[test]
-    fn accepts_global_and_ula_route_sources() {
-        for address in ["2001:4860::2", "fd00:686f:6e6b::2"] {
-            assert!(usable_ipv6_route_source(&address.parse::<Ipv6Addr>().unwrap()));
-        }
-    }
-
-    #[test]
-    fn rejects_non_routable_sources() {
-        for address in ["::", "::1", "fe80::1", "ff02::1"] {
-            assert!(!usable_ipv6_route_source(&address.parse::<Ipv6Addr>().unwrap()), "{address}");
-        }
-    }
-
-    #[test]
-    fn rejects_loopback_dummy_and_honk_owned_interfaces() {
-        for name in ["", "lo", "dummy0", "dae0", "dae0peer"] {
-            assert!(!usable_route_interface_name(name), "{name:?}");
-        }
-        for name in ["wlan0", "rmnet_data0", "v4-rmnet_data0", "eth0.100"] {
-            assert!(usable_route_interface_name(name), "{name:?}");
-        }
-    }
-}
-
-'''
-if anchor not in text:
-    raise SystemExit("IPv6 interface helper insertion anchor not found")
-if "fn probe_default_interface_via_udp_connect_v6()" not in text:
-    text = text.replace(anchor, insert + anchor, 1)
-path.write_text(text)
-print("Applied guarded IPv6-only default-route fallback")
+state_path = Path("src/crates/honk-core/src/ebpf/real/interface_state.rs")
+text = state_path.read_text()
+old_match = '''                        || (honk_config::config::is_auto_interface(entry)
+                            && topology.default_route.as_ref() == Some(*name))'''
+new_match = '''                        || (honk_config::config::is_auto_interface(entry)
+                            && topology.default_route.as_deref().is_some_and(|routes| {
+                                routes.split('\\n').any(|route| route == name)
+                            }))'''
+text = replace_once(text, old_match, new_match)
+state_path.write_text(text)
+print("Applied independent IPv4/IPv6 auto-WAN route detection and binding")
