@@ -376,18 +376,18 @@ pub(crate) fn read_topology(need_default_route: bool) -> anyhow::Result<Topology
         // netd's active `ip rule 31000` default network) before falling back to
         // fib_trie table scanning (which blindly picks the lowest ifindex when
         // Wi-Fi and cellular coexist).
-        default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
-            .or_else(honk_config::config::default_route_interface_by_socket_probe)
-            .or_else(|| {
-                let trie = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
-                    .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie"))
-                    .ok()?;
-                let ifindex = honk_config::config::parse_android_netd_default_ifindex(&trie)?;
-                links
-                    .iter()
-                    .find(|l| l.ifindex.get() == ifindex)
-                    .map(|l| l.name.clone())
-            })
+        let mut routes = Vec::with_capacity(2);
+        if let Some(name) = default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
+            .or_else(honk_config::config::default_route_interface_v4_by_socket_probe)
+        {
+            routes.push(name);
+        }
+        if let Some(name) = honk_config::config::default_route_interface_v6_by_socket_probe()
+            && !routes.iter().any(|existing| existing == &name)
+        {
+            routes.push(name);
+        }
+        (!routes.is_empty()).then(|| routes.join("\n"))
     } else {
         None
     };
@@ -519,17 +519,22 @@ fn resolve(
 ) -> Vec<(String, String)> {
     let mut resolved: Vec<(String, String)> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let name = if is_auto_interface(entry) {
-            match default_route {
-                Some(name) => name,
-                None => {
-                    note_unbound(unbound, entry, UnboundReason::AutoUnresolved);
-                    continue;
+        if is_auto_interface(entry) {
+            let mut found = false;
+            if let Some(routes) = default_route {
+                for name in routes.split('\n').filter(|name| !name.is_empty()) {
+                    found = true;
+                    if !resolved.iter().any(|(existing, _)| existing == name) {
+                        resolved.push((name.to_string(), entry.clone()));
+                    }
                 }
             }
-        } else {
-            entry.as_str()
-        };
+            if !found {
+                note_unbound(unbound, entry, UnboundReason::AutoUnresolved);
+            }
+            continue;
+        }
+        let name = entry.as_str();
         if !resolved.iter().any(|(existing, _)| existing == name) {
             resolved.push((name.to_string(), entry.clone()));
         }
