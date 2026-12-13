@@ -75,11 +75,18 @@ pub(super) fn run_ip_monitor_once(config: &Config, runner: &Runner) -> Result<()
 
     reconcile_network_state(config, runner, &mut live, &mut iface_cache);
 
+    let mut stream_error = None;
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(event) => {
-                event?;
-                wait_for_network_event_quiet(&rx)?;
+            Ok(Ok(())) => {
+                if let Err(error) = wait_for_network_event_quiet(&rx) {
+                    stream_error = Some(error);
+                    break;
+                }
+            }
+            Ok(Err(error)) => {
+                stream_error = Some(error);
+                break;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Android may change Wi-Fi association without delivering a
@@ -92,8 +99,11 @@ pub(super) fn run_ip_monitor_once(config: &Config, runner: &Runner) -> Result<()
         reconcile_network_state(config, runner, &mut live, &mut iface_cache);
     }
 
+    // The reader exits after sending an error or when the channel is closed.
+    // Always join it before the worker retries, otherwise each netlink reset
+    // can leave a detached thread holding an old route socket.
     let _ = reader_handle.join();
-    Err("route netlink event stream ended".to_string())
+    Err(stream_error.unwrap_or_else(|| "route netlink event stream ended".to_string()))
 }
 
 fn reconcile_network_state(
