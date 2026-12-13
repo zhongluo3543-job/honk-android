@@ -117,13 +117,10 @@ jobs:
           EBPF_TOOLCHAIN: ${{ steps.ebpf.outputs.toolchain }}
         run: |
           set -euo pipefail
-          # Never stamp a cached object as current: force this release's eBPF
-          # object to be rebuilt from the checked-out sources and pinned toolchain.
           rm -f target/bpfel-unknown-none/release/honk-ebpf target/bpfel-unknown-none/release/honk-ebpf.toolchain
           cargo build --release -Zbuild-std=core --target bpfel-unknown-none
           OBJ=target/bpfel-unknown-none/release/honk-ebpf
           readelf -S "$OBJ" | grep -q '\.BTF'
-          # Record the exact source fingerprint expected by honk-core/build.rs.
           cat > "$RUNNER_TEMP/ebpf-fingerprint.rs" <<'RS'
           use std::{env, fs, hash::{Hash, Hasher}, path::PathBuf};
           fn main() {
@@ -156,7 +153,6 @@ jobs:
               print!("{:016x}", hasher.finish());
           }
           RS
-          # Match the Rust version that compiles honk-core/build.rs inside Alpine.
           rustc +1.100.0 "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
           FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
           printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
@@ -202,9 +198,6 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_VERSION="${{ steps.version.outputs.version }}"
-          # The upstream helper runs git inside its /src container mount. This
-          # repository vendors Honk under src/, so expose the parent worktree's
-          # gitdir there only for the duration of the build.
           test ! -e src/.git
           printf 'gitdir: %s/.git\n' "$GITHUB_WORKSPACE" > src/.git
           trap 'rm -f src/.git' EXIT
@@ -258,13 +251,29 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # A long ARM build can overlap user commits; rebase the version-only
+          # commit onto the branch tip before pushing instead of failing non-FF.
+          git fetch origin core-release-pipeline
+          git rebase origin/core-release-pipeline
           git add src/Cargo.toml src/Cargo.lock
           if git diff --cached --quiet; then
             echo "No version change to commit" >&2
             exit 1
           fi
           git commit -m "chore(core): release v$RELEASE_VERSION [skip ci]"
-          git push origin HEAD:core-release-pipeline
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:core-release-pipeline; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Could not push version commit after rebasing three times" >&2
+              exit 1
+            fi
+            git fetch origin core-release-pipeline
+            git rebase origin/core-release-pipeline
+          done
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Android Core GitHub Release
