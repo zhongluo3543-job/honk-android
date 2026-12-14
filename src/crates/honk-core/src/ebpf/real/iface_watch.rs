@@ -175,23 +175,25 @@ fn subscribe_network_events() -> std::io::Result<OwnedFd> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Drained {
     empty: bool,
-    link_event: bool,
+    network_event: bool,
     overrun: bool,
 }
 
 impl Drained {
     fn verify(&self) -> bool {
-        self.link_event || self.overrun
+        self.network_event || self.overrun
     }
 }
 
-/// True when the datagram carries an `RTM_NEWLINK` or `RTM_DELLINK` message.
-fn has_link_message(datagram: &[u8]) -> bool {
+/// True when the datagram carries a link, address, route, or policy-rule event.
+/// The socket subscribes only to network multicast groups, so every message
+/// in this stream must trigger a full verification/reconcile.
+fn has_network_message(datagram: &[u8]) -> bool {
     let mut offset = 0;
     while let Some(header) = datagram.get(offset..offset + 16) {
         let length = u32::from_ne_bytes(header[0..4].try_into().unwrap()) as usize;
         let kind = u16::from_ne_bytes(header[4..6].try_into().unwrap());
-        if matches!(kind, RTM_NEWLINK | RTM_DELLINK) {
+        if matches!(kind, RTM_NEWLINK | RTM_DELLINK | 20 | 21 | 24 | 25 | 32 | 33) {
             return true;
         }
         if length < 16 {
@@ -214,7 +216,7 @@ fn drain_with(
     // Bound a burst so stop and the ticker cannot starve behind netlink traffic.
     for _ in 0..64 {
         match receive(buf) {
-            Ok(len) => drained.link_event |= has_link_message(&buf[..len.min(buf.len())]),
+            Ok(len) => drained.network_event |= has_network_message(&buf[..len.min(buf.len())]),
             Err(Errno::ENOBUFS) => drained.overrun = true,
             Err(Errno::EINTR) => {}
             Err(Errno::EAGAIN) => {
