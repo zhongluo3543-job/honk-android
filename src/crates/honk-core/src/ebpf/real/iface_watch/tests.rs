@@ -234,33 +234,34 @@ impl Fixture {
 }
 
 #[test]
-fn link_messages_are_recognised_inside_a_datagram() {
+fn network_messages_are_recognised_inside_a_datagram() {
     let message = |kind: u16, length: u32| {
         let mut bytes = vec![0u8; (length as usize).max(16)];
         bytes[0..4].copy_from_slice(&length.to_ne_bytes());
         bytes[4..6].copy_from_slice(&kind.to_ne_bytes());
         bytes
     };
-    // RTM_NEWROUTE (24) then RTM_NEWADDR (20): no link message.
+    // Route, address, and policy-rule updates must trigger verification.
+    for kind in [20u16, 21, 24, 25, 32, 33] {
+        assert!(has_network_message(&message(kind, 16)), "kind={kind}");
+    }
+    // A link message behind a padded route message is still found.
     let mut datagram = message(24, 30);
     datagram.resize(32, 0);
-    datagram.extend(message(20, 24));
-    assert!(!has_link_message(&datagram));
-    // A link message behind a padded route message is still found.
     datagram.extend(message(RTM_DELLINK, 16));
-    assert!(has_link_message(&datagram));
-    assert!(has_link_message(&message(RTM_NEWLINK, 16)));
+    assert!(has_network_message(&datagram));
+    assert!(has_network_message(&message(RTM_NEWLINK, 16)));
     // A malformed length ends the scan instead of looping.
-    assert!(!has_link_message(&message(24, 0)));
-    assert!(!has_link_message(&[]));
+    assert!(!has_network_message(&message(24, 0)));
+    assert!(!has_network_message(&[]));
 }
 
 #[test]
-fn only_link_events_and_overruns_force_verification() {
+fn all_network_events_and_overruns_force_verification() {
     assert!(!Drained::default().verify());
     assert!(
         Drained {
-            link_event: true,
+            network_event: true,
             ..Drained::default()
         }
         .verify()
