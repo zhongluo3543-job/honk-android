@@ -6663,3 +6663,65 @@ index 827bac6..e6b39e0 100644
      if let Ok(contents) = tokio::fs::read_to_string("/etc/hosts").await {
          let mut addrs = hosts_addresses(&contents, host);
          addrs.retain(|ip| families.matches(*ip));
+
+
+diff --git a/crates/honk-core/src/ebpf/real/iface_watch.rs b/crates/honk-core/src/ebpf/real/iface_watch.rs
+--- a/crates/honk-core/src/ebpf/real/iface_watch.rs
++++ b/crates/honk-core/src/ebpf/real/iface_watch.rs
+@@ -178,16 +178,19 @@ struct Drained {
+     empty: bool,
+-    link_event: bool,
++    network_event: bool,
+     overrun: bool,
+ }
+ 
+ impl Drained {
+     fn verify(&self) -> bool {
+-        self.link_event || self.overrun
++        self.network_event || self.overrun
+     }
+ }
+ 
+-/// True when the datagram carries an `RTM_NEWLINK` or `RTM_DELLINK` message.
+-fn has_link_message(datagram: &[u8]) -> bool {
++/// True when the datagram carries a link, address, route, or policy-rule event.
++/// The socket subscribes only to network multicast groups, so every message
++/// in this stream must trigger a full verification/reconcile.
++fn has_network_message(datagram: &[u8]) -> bool {
+@@ -194,7 +197,7 @@ fn has_link_message(datagram: &[u8]) -> bool {
+-        if matches!(kind, RTM_NEWLINK | RTM_DELLINK) {
++        if matches!(kind, RTM_NEWLINK | RTM_DELLINK | 20 | 21 | 24 | 25 | 32 | 33) {
+@@ -217,7 +220,7 @@ fn drain_with(
+-            Ok(len) => drained.link_event |= has_link_message(&buf[..len.min(buf.len())]),
++            Ok(len) => drained.network_event |= has_network_message(&buf[..len.min(buf.len())]),
++diff --git a/crates/honk-core/src/ebpf/real/iface_watch/tests.rs b/crates/honk-core/src/ebpf/real/iface_watch/tests.rs
++--- a/crates/honk-core/src/ebpf/real/iface_watch/tests.rs
+++++ b/crates/honk-core/src/ebpf/real/iface_watch/tests.rs
++@@ -160,24 +160,23 @@
++-fn link_messages_are_recognised_inside_a_datagram() {
+++fn network_messages_are_recognised_inside_a_datagram() {
++@@
++-    // RTM_NEWROUTE (24) then RTM_NEWADDR (20): no link message.
+++    // Route, address, and policy-rule updates must trigger verification.
++@@
++-    assert!(!has_link_message(&datagram));
+++    for kind in [20u16, 21, 24, 25, 32, 33] {
+++        assert!(has_network_message(&message(kind, 16)), "kind={kind}");
+++    }
++@@
++-    assert!(has_link_message(&datagram));
++-    assert!(has_link_message(&message(RTM_NEWLINK, 16)));
+++    assert!(has_network_message(&datagram));
+++    assert!(has_network_message(&message(RTM_NEWLINK, 16)));
++@@
++-    assert!(!has_link_message(&message(24, 0)));
++-    assert!(!has_link_message(&[]));
+++    assert!(!has_network_message(&message(24, 0)));
+++    assert!(!has_network_message(&[]));
++@@
++-fn only_link_events_and_overruns_force_verification() {
+++fn all_network_events_and_overruns_force_verification() {
++@@
++-            link_event: true,
+++            network_event: true,
++
