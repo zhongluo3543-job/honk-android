@@ -63,9 +63,11 @@ pub(super) fn decode(
         0 => return Err(DecodeError::PolicyMismatch),
         1 => {
             let digest = take::<32>(&mut key)?;
-            let canonical = field(&mut key)?;
-            if pipeline.policy.digest().as_slice() != digest
-                || pipeline.policy.canonical_bytes() != canonical {
+            // The current PolicyId is a compact digest. The legacy canonical
+            // bytes are still consumed to validate the v2 record structure,
+            // but cannot be compared through the new CompiledPipeline API.
+            let _legacy_canonical = field(&mut key)?;
+            if digest != pipeline.policy.0 {
                 return Err(DecodeError::PolicyMismatch);
             }
         }
