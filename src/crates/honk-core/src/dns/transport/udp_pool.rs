@@ -406,6 +406,9 @@ impl UdpPool {
         let mut buffer = vec![0; 65535];
         #[cfg(target_os = "linux")]
         let mut quote = [0; 512];
+        // Bound repeated unattributed receive errors: some Android kernels can
+        // keep reporting a stale socket error without yielding a useful quote.
+        let mut consecutive_unknown_errors: u32 = 0;
         loop {
             let receive = async {
                 #[cfg(target_os = "linux")]
@@ -430,6 +433,7 @@ impl UdpPool {
             }
             match event {
                 Ok(Received::Datagram(length)) => {
+                    consecutive_unknown_errors = 0;
                     if let Some(pending) =
                         pool.take_pending(&buffer[..length], Retirement::Answered)
                     {
@@ -440,6 +444,7 @@ impl UdpPool {
                 }
                 #[cfg(target_os = "linux")]
                 Ok(Received::ErrorQuote(length, error)) => {
+                    consecutive_unknown_errors = 0;
                     if let Some(error) = error
                         && let Some(pending) =
                             pool.take_pending(&quote[..length], Retirement::Abandoned)
@@ -455,10 +460,20 @@ impl UdpPool {
                     pool.stop(error);
                     break;
                 }
-                Err(_) => {
+                Err(error) => {
                     // recv may report a delayed packet error without its quote. The
                     // error-queue branch owns attribution; no pending query is removed.
-                    tokio::task::yield_now().await;
+                    // Back off repeated unattributed errors and retire a socket that
+                    // never recovers, rather than spinning indefinitely.
+                    consecutive_unknown_errors = consecutive_unknown_errors.saturating_add(1);
+                    if consecutive_unknown_errors >= 64 {
+                        pool.stop(error);
+                        break;
+                    } else if consecutive_unknown_errors >= 8 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
                 }
             }
         }
