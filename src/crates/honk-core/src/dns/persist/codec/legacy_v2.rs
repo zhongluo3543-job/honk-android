@@ -90,8 +90,12 @@ pub(super) fn decode(
         }
         _ => return Err(DecodeError::Corrupt),
     };
+    // The v2 cache key distinguished Resolve from Refresh. The current cache
+    // no longer has a separate refresh key, so only restore ordinary Resolve
+    // entries; restoring a refresh-only row as a normal cache hit is unsafe.
     match take::<1>(&mut key)?[0] {
-        0 | 1 => {},
+        0 => {}
+        1 => return Err(DecodeError::Corrupt),
         _ => return Err(DecodeError::Corrupt),
     }
     if !key.is_empty() { return Err(DecodeError::Corrupt); }
