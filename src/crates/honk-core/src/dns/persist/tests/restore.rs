@@ -293,7 +293,7 @@ async fn restores_real_legacy_v2_resolve_row() {
     legacy_key.push(3); // IngressProfile::Internal
     legacy_key.push(1); // policy present
     legacy_key.extend_from_slice(p.policy.digest());
-    put_field(&mut legacy_key, p.policy.canonical_bytes());
+    put_field(&mut legacy_key, b"legacy canonical policy payload");
     legacy_key.push(0); // RequestScope::Upstream
     put_field(&mut legacy_key, b"first");
     legacy_key.push(0); // OperationKind::Resolve
