@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Android 后台调度与 Clash 采样器空闲治理（同步 Wcoom v1.0.16）
+
+- Android 等无 /var/lib 的移动环境默认将 Tokio worker 限制为最多 4 个，可通过 HONK_WORKER_THREADS 显式覆盖；服务器环境继续使用 Tokio 默认线程数。
+- Clash API 的 /traffic 与 /memory 在没有订阅者时停止后台采样任务；新客户端连接时安全恢复采样，避免空闲状态持续 1 Hz 唤醒。
+
 ### Android IPv6 转发与 eBPF 生命周期优化（同步 Wcoom v1.0.16）
 
 - 仅在配置 LAN 转发时启用全局 IPv6 forwarding，避免 WAN-only 手机环境中影响蜂窝接口 SLAAC/RA 接收。
