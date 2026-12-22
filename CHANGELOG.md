@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Android DNS 切网恢复
+- 修复 Android `netd` 在 Wi-Fi / 蜂窝网络切换期间销毁 UDP DNS 接收套接字后，接收循环未将 `ECONNRESET`、`ENOTCONN`、`EPIPE` 识别为套接字失效的问题；现在会停止失效连接池并允许上游重建。
+- 发送端延迟 ICMP 错误仍独立处理，不会因为单个查询的延迟错误中断其他在途查询；新增对应回归测试。
+
 ## v1.0.13 (2026-12-03)
 
 ### 修复 LAN UDP 强制直连过期丢包、非 Android 兼容性与仓库/CI 全量基线（Closes #4）
