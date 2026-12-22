@@ -89,6 +89,16 @@ fn socket_failed(error: &io::Error) -> bool {
     )
 }
 
+
+// Android 切网时 netd 可能销毁接收套接字；这些错误应终止旧池并由上层重建。
+fn receive_socket_failed(error: &io::Error) -> bool {
+    socket_failed(error)
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ECONNRESET | libc::ENOTCONN | libc::EPIPE)
+        )
+}
+
 struct State {
     closed: bool,
     stopped: Option<SharedError>,
@@ -392,6 +402,7 @@ impl UdpPool {
 
     async fn receive_loop(pool: Weak<Self>, socket: Arc<SocketOwner>, budget: DnsSocketBudget) {
         let mut buffer = vec![0; 65535];
+        let mut consecutive_unknown_errors: u32 = 0;
         #[cfg(target_os = "linux")]
         let mut quote = [0; 512];
         loop {
@@ -418,6 +429,7 @@ impl UdpPool {
             }
             match event {
                 Ok(Received::Datagram(length)) => {
+                    consecutive_unknown_errors = 0;
                     if let Some(pending) =
                         pool.take_pending(&buffer[..length], Retirement::Answered)
                     {
@@ -428,6 +440,7 @@ impl UdpPool {
                 }
                 #[cfg(target_os = "linux")]
                 Ok(Received::ErrorQuote(length, error)) => {
+                    consecutive_unknown_errors = 0;
                     if let Some(error) = error
                         && let Some(pending) =
                             pool.take_pending(&quote[..length], Retirement::Abandoned)
@@ -439,14 +452,23 @@ impl UdpPool {
                     }
                     tokio::task::yield_now().await;
                 }
-                Err(error) if socket_failed(&error) => {
+                Err(error) if receive_socket_failed(&error) => {
                     pool.stop(error);
                     break;
                 }
-                Err(_) => {
+                Err(error) => {
                     // recv may report a delayed packet error without its quote. The
                     // error-queue branch owns attribution; no pending query is removed.
-                    tokio::task::yield_now().await;
+                    // Bound repeated unattributed errors to prevent a tight worker spin.
+                    consecutive_unknown_errors = consecutive_unknown_errors.saturating_add(1);
+                    if consecutive_unknown_errors >= 64 {
+                        pool.stop(error);
+                        break;
+                    } else if consecutive_unknown_errors >= 8 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
                 }
             }
         }
@@ -943,5 +965,15 @@ mod tests {
         assert_eq!(budget.available_sockets(), 0);
         drop(socket);
         assert_eq!(budget.available_sockets(), 1);
+    }
+    
+    #[test]
+    fn android_socket_destroy_is_terminal_on_receive_only() {
+        for code in [libc::ECONNRESET, libc::ENOTCONN, libc::EPIPE] {
+            assert!(receive_socket_failed(&io::Error::from_raw_os_error(code)));
+        }
+        for code in [libc::ECONNREFUSED, libc::EHOSTUNREACH, libc::EMSGSIZE] {
+            assert!(!receive_socket_failed(&io::Error::from_raw_os_error(code)));
+        }
     }
 }
