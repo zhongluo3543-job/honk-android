@@ -11,7 +11,7 @@ use honk_dns::query::{IngressProfile, QueryContext};
 use honk_dns::response::ResponseTemplate;
 use tokio::time::Instant;
 
-const MAGIC: &[u8; 4] = b"HDNS";
+mod legacy_v2;\n\nconst MAGIC: &[u8; 4] = b"HDNS";
 const VERSION: u8 = 3;
 
 pub(super) struct EncodedEntry {
@@ -165,6 +165,9 @@ pub(super) fn decode(
 ) -> Result<(CacheKey, FlightAnswer), DecodeError> {
     if row.len() > super::worker::MAX_ENTRY_BYTES {
         return Err(DecodeError::Corrupt);
+    }
+    if row.starts_with(MAGIC) && row.get(4) == Some(&2) {
+        return legacy_v2::decode(suffix, row, pipeline, now);
     }
     let mut bytes = row;
     let stored = StoredKey::read(&mut bytes)?;

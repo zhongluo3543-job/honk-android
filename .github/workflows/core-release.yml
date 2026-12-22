@@ -1,0 +1,245 @@
+name: Build & Publish Android Core
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional Core version; blank increments the latest release tag"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: honk-android-core-release
+  cancel-in-progress: true
+
+jobs:
+  build-release:
+    if: ${{ github.ref == 'refs/heads/core-release-pipeline' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - name: Checkout Core release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate and set release version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          CURRENT="$(sed -nE 's/^version = "([^\"]+)"$/\1/p' src/Cargo.toml | head -n1)"
+          LATEST_TAG="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n1)"
+          TAG_VERSION="${LATEST_TAG#v}"
+          if [ -n "$TAG_VERSION" ] && [ "$(printf '%s\n%s\n' "$CURRENT" "$TAG_VERSION" | sort -V | tail -n1)" = "$TAG_VERSION" ]; then CURRENT="$TAG_VERSION"; fi
+          test -n "$CURRENT"
+          RELEASE_VERSION="$REQUESTED_VERSION"
+          if [ -z "$RELEASE_VERSION" ]; then IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT"; RELEASE_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"; fi
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'release_version must be numeric semver' >&2; exit 1; }
+          HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$RELEASE_VERSION" | sort -V | tail -n1)"
+          [ "$HIGHEST" = "$RELEASE_VERSION" ] && [ "$CURRENT" != "$RELEASE_VERSION" ] || { echo "Requested version $RELEASE_VERSION must be greater than $CURRENT" >&2; exit 1; }
+          python3 - "$RELEASE_VERSION" <<'PY'
+          import pathlib, re, sys
+          path=pathlib.Path('src/Cargo.toml')
+          data=path.read_text()
+          updated, count=re.subn(r'(?m)^version = "[^"]+"$', f'version = "{sys.argv[1]}"', data, count=1)
+          if count != 1: raise SystemExit('Could not update workspace package version')
+          path.write_text(updated)
+          PY
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust Core toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-unknown-linux-musl
+
+      - name: Set up boxctl Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-unknown-linux-musl
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang-18 llvm-18 libclang-dev binutils zstd musl-tools
+          sudo ln -sf /usr/bin/llvm-ar-18 /usr/local/bin/llvm-ar-18
+
+      - name: Install pinned eBPF toolchain and bpf-linker
+        id: ebpf
+        shell: bash
+        run: |
+          set -euo pipefail
+          EBPF_TOOLCHAIN="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^\"]+)".*/\1/p' src/crates/honk-ebpf/rust-toolchain.toml)"
+          test -n "$EBPF_TOOLCHAIN"
+          echo "toolchain=$EBPF_TOOLCHAIN" >> "$GITHUB_OUTPUT"
+          rustup toolchain install "$EBPF_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
+          source src/.github/ci/pins.env
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpf-linker.tar.zst" "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-aarch64-unknown-linux-musl.tar.zst"
+          echo "d09ddd83303e9ab1443f51e0e284680154009646a3ce141c63d838ee61b73eb9  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$HOME/.cargo/bin"
+          chmod +x "$HOME/.cargo/bin/bpf-linker"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          bpf-linker --version
+
+      - name: Cache Rust build outputs
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src -> src/target
+            boxproxy -> boxproxy/target
+
+      - name: Build and stamp the eBPF object
+        working-directory: src/crates/honk-ebpf
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.ebpf.outputs.toolchain }}
+        run: |
+          set -euo pipefail
+          rm -f target/bpfel-unknown-none/release/honk-ebpf target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
+          OBJ=target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$OBJ" | grep -q '\.BTF'
+          cat > "$RUNNER_TEMP/ebpf-fingerprint.rs" <<'RS'
+          use std::{env, fs, hash::{Hash, Hasher}, path::PathBuf};
+          fn main() {
+              let workspace = PathBuf::from(env::var("GITHUB_WORKSPACE").unwrap()).join("src");
+              let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+              let mut pending: Vec<(PathBuf, PathBuf)> = env::args_os().skip(1).map(|arg| {
+                  let logical = PathBuf::from(arg);
+                  let relative = logical.strip_prefix("/src").expect("fingerprint paths must be rooted at /src");
+                  let actual = workspace.join(relative);
+                  (logical, actual)
+              }).collect();
+              while let Some((logical, actual)) = pending.pop() {
+                  if actual.is_dir() {
+                      for entry in fs::read_dir(&actual).unwrap() {
+                          let entry = entry.unwrap();
+                          pending.push((logical.join(entry.file_name()), entry.path()));
+                      }
+                  } else if actual.is_file() {
+                      files.push((logical, actual));
+                  } else {
+                      panic!("missing fingerprint input: {}", actual.display());
+                  }
+              }
+              files.sort_by(|left, right| left.0.cmp(&right.0));
+              let mut hasher = std::collections::hash_map::DefaultHasher::new();
+              for (logical, actual) in files {
+                  logical.hash(&mut hasher);
+                  fs::read(actual).unwrap().hash(&mut hasher);
+              }
+              print!("{:016x}", hasher.finish());
+          }
+          RS
+          rustc +1.100.0 "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
+          FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
+          printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
+
+      - name: Start Docker for native ARM64 musl build
+        run: |
+          sudo systemctl start docker
+          docker version
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          package_json_file: webui/package.json
+
+      - name: Set up Node.js for embedded Doona
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Test boxctl Wi-Fi monitor policy
+        shell: bash
+        run: cargo +1.99.1 test --manifest-path boxproxy/Cargo.toml -p boxctl
+
+      - name: Build Android boxctl and boxbpf
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CC_aarch64_unknown_linux_musl=musl-gcc
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          cargo +1.99.1 build --manifest-path boxproxy/Cargo.toml --release --target aarch64-unknown-linux-musl -p boxctl -p boxbpf-rs
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxctl
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf
+
+      - name: Fetch pinned Doona UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOONA="$(cd src && ci/fetch-doona.sh)"
+          echo "HONK_DOONA_DIR=$DOONA" >> "$GITHUB_ENV"
+
+      - name: Build Android Honk Core with embedded Doona
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          RELEASE_VERSION="${{ steps.version.outputs.version }}"
+          test ! -e src/.git
+          printf 'gitdir: %s/.git\n' "$GITHUB_WORKSPACE" > src/.git
+          trap 'rm -f src/.git' EXIT
+          GITHUB_REF="refs/tags/v$RELEASE_VERSION" bash src/ci/build-musl.sh honk-core --no-default-features --features ebpf,rprx,clash-api,native-ui,jemalloc
+          test -s src/target/aarch64-unknown-linux-musl/release/honk-core
+          CORE_VERSION="$(src/target/aarch64-unknown-linux-musl/release/honk-core --version)"
+          test "$CORE_VERSION" = "honk-core v$RELEASE_VERSION"
+
+      - name: Verify and package Core Release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 src/target/aarch64-unknown-linux-musl/release/honk-core dist/honk-android-arm64
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxctl dist/boxctl
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf dist/boxbpf
+          install -m 0644 config/config.example.dae dist/config.example.dae
+          for binary in dist/honk-android-arm64 dist/boxctl dist/boxbpf; do
+            readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
+            readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+AArch64'
+          done
+          (cd dist && sha256sum honk-android-arm64 boxctl boxbpf config.example.dae > SHA256SUMS.txt)
+          cat > dist/release-manifest.json <<EOF
+          {
+            "version": "${{ steps.version.outputs.version }}",
+            "source_repository": "zhongluo3543-job/honk-android",
+            "source_branch": "core-release-pipeline",
+            "source_commit": "${GITHUB_SHA}",
+            "android_architecture": "aarch64",
+            "target": "aarch64-unknown-linux-musl",
+            "assets": ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt", "honk-android-runtime-arm64.zip"]
+          }
+          EOF
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          names = ["honk-android-arm64", "boxctl", "boxbpf", "config.example.dae", "SHA256SUMS.txt"]
+          with zipfile.ZipFile("dist/honk-android-runtime-arm64.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+              for name in names: archive.write(Path("dist") / name, arcname=name)
+          PY
+
+      - name: Publish Android Core GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Honk Android Core v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/honk-android-arm64
+            dist/boxctl
+            dist/boxbpf
+            dist/config.example.dae
+            dist/SHA256SUMS.txt
+            dist/release-manifest.json
+            dist/honk-android-runtime-arm64.zip
+          fail_on_unmatched_files: true
