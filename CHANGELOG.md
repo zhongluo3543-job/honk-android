@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Android DNS 网络切换与接收循环稳定性
+- Android 网络切换导致 netd 销毁 UDP DNS 接收套接字时，将 `ECONNRESET`、`ENOTCONN`、`EPIPE` 识别为旧连接池失效，让上层重建连接池，避免持续复用失效 socket。
+- 对无法归因的接收错误增加有界退避：连续 8 次后每次休眠 10ms，连续 64 次仍异常则停止旧池；收到有效数据或错误队列报文后重置计数。
+- 新增 errno 分类回归测试，避免把普通的远端拒绝、主机不可达或报文过大误判为接收 socket 被销毁。
+
 ## v1.0.13 (2026-12-03)
 
 ### 修复 LAN UDP 强制直连过期丢包、非 Android 兼容性与仓库/CI 全量基线（Closes #4）
