@@ -89,6 +89,18 @@ fn socket_failed(error: &io::Error) -> bool {
     )
 }
 
+// Android netd may destroy a UDP receive socket during a network handoff.
+// Treat these receive-side errors as socket loss so the pool is rebuilt;
+// delayed send-side ICMP remains handled separately and does not kill
+// unrelated in-flight DNS exchanges.
+fn receive_socket_failed(error: &io::Error) -> bool {
+    socket_failed(error)
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ECONNRESET | libc::ENOTCONN | libc::EPIPE)
+        )
+}
+
 struct State {
     closed: bool,
     stopped: Option<SharedError>,
@@ -439,7 +451,7 @@ impl UdpPool {
                     }
                     tokio::task::yield_now().await;
                 }
-                Err(error) if socket_failed(&error) => {
+                Err(error) if receive_socket_failed(&error) => {
                     pool.stop(error);
                     break;
                 }
@@ -538,6 +550,20 @@ impl UdpPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_netd_receive_disconnect_errors_retire_the_socket() {
+        for code in [libc::ECONNRESET, libc::ENOTCONN, libc::EPIPE] {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(receive_socket_failed(&error), "errno {code} must retire receive socket");
+        }
+    }
+
+    #[test]
+    fn unrelated_receive_errors_do_not_retire_the_socket() {
+        let error = io::Error::from_raw_os_error(libc::EAGAIN);
+        assert!(!receive_socket_failed(&error));
+    }
 
     fn query(transaction_id: u16) -> Vec<u8> {
         let mut query = transaction_id.to_be_bytes().to_vec();
