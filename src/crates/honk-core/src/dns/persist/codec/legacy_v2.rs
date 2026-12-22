@@ -64,8 +64,10 @@ pub(super) fn decode(
         1 => {
             let digest = take::<32>(&mut key)?;
             // The current PolicyId is a compact digest. The legacy canonical
-            // bytes are still consumed to validate the v2 record structure,
-            // but cannot be compared through the new CompiledPipeline API.
+            // bytes are consumed to validate the v2 record structure, but the
+            // current pipeline no longer exposes that representation. Restore
+            // only an exact active-policy digest match; never trust the legacy
+            // canonical payload alone because it omits artifact fingerprints.
             let _legacy_canonical = field(&mut key)?;
             if digest != pipeline.policy.0 {
                 return Err(DecodeError::PolicyMismatch);
