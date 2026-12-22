@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Android IPv6 转发与 eBPF 生命周期优化（同步 Wcoom v1.0.16）
+
+- 仅在配置 LAN 转发时启用全局 IPv6 forwarding，避免 WAN-only 手机环境中影响蜂窝接口 SLAAC/RA 接收。
+- Android 根 cgroup legacy hook 升级仅处理 Honk 实际使用的六类 hook，避免无谓地 detach/reattach netd 的 bind/release 程序。
+- 接口 Netlink 事件仍即时触发重核验；将丢失事件后的兜底全量核验间隔从 60 秒延长到 300 秒。
+- eBPF hook detach 增加幂等检查，避免 teardown、cleanup 与 Drop 重复执行时重复卸载。
+
 ### DNS UDP 路由失效回收（同步 Wcoom v1.0.18）
 
 - 直连 UDP DNS 的发送端检测到默认路由/源地址失效时，将旧连接池标记为 retiring，拒绝新查询，但不主动中断已提交的查询。

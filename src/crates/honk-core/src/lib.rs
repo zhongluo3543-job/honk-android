@@ -1454,7 +1454,9 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
             // [honk-android] host_tproxy：不建 dae0/dae0peer（那是给 TC 重定向用的）。
             // 但 eBPF 加载与 cgroup 程序仍需要，故走同一条路径、只是跳过 TC。
             // PARAM.dae0_ifindex must describe the pair before eBPF load.
-            let (guard, dae0_setup) = daens::create_dae0_link()?;
+            let (guard, dae0_setup) = daens::create_dae0_link_with_forwarding(
+                !config.global.lan_interface.is_empty(),
+            )?;
             info!(
                 "dae0 link created before eBPF load (ifindex={})",
                 dae0_setup.ifindex()

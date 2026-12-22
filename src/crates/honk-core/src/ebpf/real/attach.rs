@@ -488,13 +488,10 @@ fn upgrade_android_cgroup_legacy_hooks(cgroup_file: &std::fs::File) {
     let hooks = [
         BPF_CGROUP_INET_SOCK_CREATE as u32,
         BPF_CGROUP_SOCK_OPS as u32,
-        BPF_CGROUP_INET4_BIND as u32,
-        BPF_CGROUP_INET6_BIND as u32,
         BPF_CGROUP_INET4_CONNECT as u32,
         BPF_CGROUP_INET6_CONNECT as u32,
         BPF_CGROUP_UDP4_SENDMSG as u32,
         BPF_CGROUP_UDP6_SENDMSG as u32,
-        BPF_CGROUP_INET_SOCK_RELEASE as u32,
     ];
 
     for attach_type in hooks {

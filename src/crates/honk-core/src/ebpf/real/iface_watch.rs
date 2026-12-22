@@ -50,7 +50,7 @@ const RTMGRP_NETWORK_MASK: u32 = RTMGRP_LINK_MASK
 // Events are a wakeup hint only — reconcile re-reads ground truth — but a
 // dropped datagram would stall a pending interface forever, so a slow ticker
 // backstops the subscription (and is the only trigger without one).
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
 
 type ReadTopology = dyn Fn(bool) -> anyhow::Result<Topology> + Send + Sync;
 type ApplyBindings =

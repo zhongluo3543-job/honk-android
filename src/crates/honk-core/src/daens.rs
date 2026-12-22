@@ -88,6 +88,13 @@ impl Drop for Dae0Guard {
 
 #[cfg(feature = "ebpf")]
 pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
+    create_dae0_link_with_forwarding(true)
+}
+
+#[cfg(feature = "ebpf")]
+pub(crate) fn create_dae0_link_with_forwarding(
+    enable_global_ipv6_forwarding: bool,
+) -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let mut guard = Dae0Guard::new();
 
     // Stale-state cleanup (previous run): drop the compat bind-mount (the
@@ -152,8 +159,12 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
     let _ = nl.addr_op(false, dae0_idx, netlink::FAM_V6, &host_v6.octets(), 64);
     let _ = nl.addr_op(true, dae0_idx, netlink::FAM_V6, &host_v6.octets(), 64);
 
-    // Enable IPv6 forwarding so daens-originated IPv6 packets reach the LAN.
-    let _ = set_sysctl("net.ipv6.conf.all.forwarding", "1");
+    // Only enable global IPv6 forwarding when LAN forwarding is configured.
+    // On WAN-only phones, forwarding=1 can disable SLAAC RA acceptance on
+    // cellular rmnet_data* interfaces whose accept_ra remains at 1.
+    if enable_global_ipv6_forwarding {
+        let _ = set_sysctl("net.ipv6.conf.all.forwarding", "1");
+    }
 
     Ok((guard, setup))
 }

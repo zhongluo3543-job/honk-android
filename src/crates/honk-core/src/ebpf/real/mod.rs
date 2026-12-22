@@ -959,6 +959,17 @@ impl EbpfBackend for RealEbpfBackend {
     }
 
     fn detach_hooks(&mut self) -> anyhow::Result<()> {
+        // Teardown, cleanup, and Drop may all call this; make repeated detach a no-op.
+        if !self.bindings.has_links()
+            && self.tcp_proof_link.is_none()
+            && self.cgroup_sock_links.is_empty()
+            && self.cgroup_sock_addr_links.is_empty()
+            && self.dae0_ingress_link.is_none()
+            && self.dae0peer_ingress_link.is_none()
+            && self.sk_lookup_link.is_none()
+        {
+            return Ok(());
+        }
         // Drop all TC links, which detaches the eBPF programs from the
         // network interfaces and restores normal packet processing.
         info!("Detaching BPF hooks (interface bindings, cgroup, dae0, sk_lookup)");

@@ -135,6 +135,10 @@ impl InterfaceBindings {
         commit.apply_to(&mut self.owned)
     }
 
+    pub(super) fn has_links(&self) -> bool {
+        !self.owned.is_empty()
+    }
+
     /// Drops every link (detach). Program FDs stay.
     pub(super) fn release(&mut self) {
         self.owned.clear();
