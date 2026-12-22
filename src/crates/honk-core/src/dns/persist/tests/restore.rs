@@ -186,7 +186,7 @@ async fn old_version_wrong_policy_invalid_view_expiry_and_hash_are_counted() {
         );
         let mut e = codec::encode(&put);
         match i {
-            0 => e.bytes[4] = 2,
+            0 => e.bytes[4] = 1,
             2 => {
                 let at = e.bytes.len() - w.len() - put.leaf.len() - 4 - 1 - 2;
                 e.bytes[at] = 0xff;
