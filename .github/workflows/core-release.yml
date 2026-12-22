@@ -103,7 +103,7 @@ jobs:
           cd src
           ci/ebpf-objects.sh build legacy-tc
 
-      - name: Test DNS persistence and legacy v2 restore
+      - name: Test DNS persistence and v2 policy compatibility
         working-directory: src
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
