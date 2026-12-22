@@ -99,9 +99,21 @@ fn receive_socket_failed(error: &io::Error) -> bool {
         )
 }
 
+/// A connected UDP send can reveal that the cached source address or route
+/// is no longer valid. Retire the pool without interrupting queries already
+/// submitted through it; the upstream pool will stop assigning new work.
+fn send_retires_socket(error: &io::Error) -> bool {
+    socket_failed(error)
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ENETUNREACH | libc::EADDRNOTAVAIL | libc::ENETDOWN | libc::ENODEV)
+        )
+}
+
 struct State {
     closed: bool,
     stopped: Option<SharedError>,
+    retiring: Option<i32>,
     next_nonce: u64,
     pending: HashMap<u16, Pending>,
     answered: VecDeque<(Instant, u16)>,
@@ -115,6 +127,7 @@ impl State {
         Self {
             closed: false,
             stopped: None,
+            retiring: None,
             next_nonce: 0,
             pending: HashMap::new(),
             answered: VecDeque::new(),
@@ -277,6 +290,13 @@ impl UdpPool {
         self.state.lock().pending.len()
     }
 
+    /// None means this pool must no longer receive new queries.
+    pub(crate) fn reusable_pending(&self) -> Option<usize> {
+        let state = self.state.lock();
+        (!state.closed && state.stopped.is_none() && state.retiring.is_none())
+            .then_some(state.pending.len())
+    }
+
     pub(crate) fn is_idle(&self, now: Instant, idle_timeout: Duration) -> bool {
         let state = self.state.lock();
         state.pending.is_empty()
@@ -319,6 +339,9 @@ impl UdpPool {
             if let Some(failure) = &state.stopped {
                 return Err(anyhow::Error::new(failure.clone()));
             }
+            if let Some(errno) = state.retiring {
+                return Err(io::Error::from_raw_os_error(errno).into());
+            }
             Self::purge_retired(&mut state, Instant::now());
             if state.pending.len() >= MAX_PENDING {
                 return Err(UdpPoolCapacity::PENDING.into());
@@ -350,7 +373,17 @@ impl UdpPool {
         let mut wire = query.to_vec();
         wire[..2].copy_from_slice(&id.to_be_bytes());
         tokio::time::timeout(self.timeout, async {
-            self.socket.send(&wire).await?;
+            if let Err(error) = self.socket.send(&wire).await {
+                // A send error may be delayed ICMP. Only route/socket invalidation
+                // retires the pool; other errors fail this query alone.
+                if send_retires_socket(&error)
+                    && let Some(code) = error.raw_os_error()
+                {
+                    self.state.lock().retiring.get_or_insert(code);
+                }
+                return Err(error.into());
+            }
+            self.state.lock().last_activity = Instant::now();
             if let Some(reporter) = reporter {
                 reporter.setup_succeeded();
                 reporter.tx(query.len() as u64);
@@ -975,5 +1008,33 @@ mod tests {
         for code in [libc::ECONNREFUSED, libc::EHOSTUNREACH, libc::EMSGSIZE] {
             assert!(!receive_socket_failed(&io::Error::from_raw_os_error(code)));
         }
+    }
+
+    #[test]
+    fn route_invalidating_send_errors_retire_the_pool_but_not_remote_refusals() {
+        for code in [libc::ENETUNREACH, libc::EADDRNOTAVAIL, libc::ENETDOWN, libc::ENODEV] {
+            assert!(send_retires_socket(&io::Error::from_raw_os_error(code)));
+        }
+        for code in [libc::ECONNREFUSED, libc::EHOSTUNREACH, libc::EMSGSIZE, libc::EPERM] {
+            assert!(!send_retires_socket(&io::Error::from_raw_os_error(code)));
+        }
+    }
+
+    #[tokio::test]
+    async fn retiring_pool_rejects_new_queries_without_sending() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let pool = UdpPool::new(server.local_addr().unwrap(), Duration::from_secs(1))
+            .await
+            .unwrap();
+        pool.state.lock().retiring = Some(libc::ENETUNREACH);
+        assert_eq!(pool.reusable_pending(), None);
+        let error = pool.exchange(&query(0x1234), None).await.unwrap_err();
+        assert!(error.is::<io::Error>());
+        let mut wire = [0; 512];
+        assert_eq!(
+            server.try_recv_from(&mut wire).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        pool.close().await;
     }
 }

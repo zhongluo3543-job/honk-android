@@ -591,10 +591,11 @@ impl UpstreamPool {
         for entry in self.entries.values() {
             let mut state = entry.udp.lock();
             for family in state.pools.iter_mut().flatten() {
-                for shard in &mut family.shards[1..] {
+                for (index, shard) in family.shards.iter_mut().enumerate() {
                     if shard.as_ref().is_some_and(|pool| {
-                        pool.is_stopped()
-                            || (Arc::strong_count(pool) == 1
+                        pool.reusable_pending().is_none()
+                            || (index > 0
+                                && Arc::strong_count(pool) == 1
                                 && pool.is_idle(now, UDP_SHARD_IDLE_TIMEOUT))
                     }) {
                         retired.extend(shard.take());
