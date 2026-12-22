@@ -274,3 +274,65 @@ fn reload_fences_each_restore_row_even_if_policy_returns() {
         None
     );
 }
+
+
+#[tokio::test]
+async fn restores_real_legacy_v2_resolve_row() {
+    fn put_field(out: &mut Vec<u8>, value: &[u8]) {
+        out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+
+    let p = pipeline(600);
+    let (key, response, query) = fixture(IngressProfile::Internal, "first");
+
+    // Build the exact HDNS v2 layout written by the previous codec:
+    // magic, version, expiry, length-prefixed key, length-prefixed response.
+    let mut legacy_key = Vec::new();
+    put_field(&mut legacy_key, query.canonical_wire());
+    legacy_key.push(3); // IngressProfile::Internal
+    legacy_key.push(1); // policy present
+    legacy_key.extend_from_slice(p.policy.digest());
+    put_field(&mut legacy_key, p.policy.canonical_bytes());
+    legacy_key.push(0); // RequestScope::Upstream
+    put_field(&mut legacy_key, b"first");
+    legacy_key.push(0); // OperationKind::Resolve
+
+    let suffix = crate::configuration::digest(&legacy_key);
+    let expires = unix_now() + 120;
+    let mut legacy_row = b"HDNS".to_vec();
+    legacy_row.push(2);
+    legacy_row.extend_from_slice(&expires.to_be_bytes());
+    put_field(&mut legacy_row, &legacy_key);
+    put_field(&mut legacy_row, &response);
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = test_db(&dir);
+    db.write_dns(vec![(suffix, expires, legacy_row)]).unwrap();
+
+    let cache = fresh_cache(16);
+    let actor = DnsCachePersister::spawn(db);
+    assert_eq!(actor.restore(cache.clone(), p.clone()).await.unwrap(), 1);
+
+    let mut wire = query.canonical_wire().to_vec();
+    wire[..2].copy_from_slice(&0x4321u16.to_be_bytes());
+    let hit = p
+        .execute(
+            &Unavailable,
+            &cache,
+            QueryInput {
+                forced: Some("first"),
+                ..QueryInput::new(&wire, IngressProfile::Internal)
+            },
+            &mut Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hit.source, Source::Cache);
+    assert_eq!(&hit.rendered[..2], &[0x43, 0x21]);
+    assert_eq!(hit.answer.resolver.as_ref(), "first");
+    assert_eq!(hit.answer.template.wire(), response.as_slice());
+
+    actor.shutdown().await.unwrap();
+    let _ = key;
+}
