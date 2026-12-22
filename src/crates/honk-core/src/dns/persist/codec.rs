@@ -11,7 +11,9 @@ use honk_dns::query::{IngressProfile, QueryContext};
 use honk_dns::response::ResponseTemplate;
 use tokio::time::Instant;
 
-mod legacy_v2;\n\nconst MAGIC: &[u8; 4] = b"HDNS";
+mod legacy_v2;
+
+const MAGIC: &[u8; 4] = b"HDNS";
 const VERSION: u8 = 3;
 
 pub(super) struct EncodedEntry {
