@@ -103,6 +103,15 @@ jobs:
           cd src
           ci/ebpf-objects.sh build legacy-tc
 
+      - name: Test DNS persistence and legacy v2 restore
+        working-directory: src
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p honk-core --lib --no-default-features --features clash-api,rprx dns::persist::tests::
+
       - name: Start Docker for native ARM64 musl build
         run: |
           sudo systemctl start docker
