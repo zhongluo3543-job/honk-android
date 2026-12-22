@@ -96,51 +96,12 @@ jobs:
             src -> src/target
             boxproxy -> boxproxy/target
 
-      - name: Build and stamp the eBPF object
-        working-directory: src/crates/honk-ebpf
-        env:
-          EBPF_TOOLCHAIN: ${{ steps.ebpf.outputs.toolchain }}
+      - name: Build and verify legacy-tc eBPF objects
+        shell: bash
         run: |
           set -euo pipefail
-          rm -f target/bpfel-unknown-none/release/honk-ebpf target/bpfel-unknown-none/release/honk-ebpf.toolchain
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-          OBJ=target/bpfel-unknown-none/release/honk-ebpf
-          readelf -S "$OBJ" | grep -q '\.BTF'
-          cat > "$RUNNER_TEMP/ebpf-fingerprint.rs" <<'RS'
-          use std::{env, fs, hash::{Hash, Hasher}, path::PathBuf};
-          fn main() {
-              let workspace = PathBuf::from(env::var("GITHUB_WORKSPACE").unwrap()).join("src");
-              let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-              let mut pending: Vec<(PathBuf, PathBuf)> = env::args_os().skip(1).map(|arg| {
-                  let logical = PathBuf::from(arg);
-                  let relative = logical.strip_prefix("/src").expect("fingerprint paths must be rooted at /src");
-                  let actual = workspace.join(relative);
-                  (logical, actual)
-              }).collect();
-              while let Some((logical, actual)) = pending.pop() {
-                  if actual.is_dir() {
-                      for entry in fs::read_dir(&actual).unwrap() {
-                          let entry = entry.unwrap();
-                          pending.push((logical.join(entry.file_name()), entry.path()));
-                      }
-                  } else if actual.is_file() {
-                      files.push((logical, actual));
-                  } else {
-                      panic!("missing fingerprint input: {}", actual.display());
-                  }
-              }
-              files.sort_by(|left, right| left.0.cmp(&right.0));
-              let mut hasher = std::collections::hash_map::DefaultHasher::new();
-              for (logical, actual) in files {
-                  logical.hash(&mut hasher);
-                  fs::read(actual).unwrap().hash(&mut hasher);
-              }
-              print!("{:016x}", hasher.finish());
-          }
-          RS
-          rustc +1.100.0 "$RUNNER_TEMP/ebpf-fingerprint.rs" -o "$RUNNER_TEMP/ebpf-fingerprint"
-          FINGERPRINT="$("$RUNNER_TEMP/ebpf-fingerprint" /src/crates/honk-core/../honk-ebpf/Cargo.toml /src/crates/honk-core/../honk-ebpf-common/Cargo.toml /src/crates/honk-core/../honk-ebpf/Cargo.lock /src/crates/honk-core/../honk-ebpf/.cargo/config.toml /src/crates/honk-core/../honk-ebpf/rust-toolchain.toml /src/crates/honk-core/../honk-ebpf/src /src/crates/honk-core/../honk-ebpf-common/src)"
-          printf '%s\n%s' "$EBPF_TOOLCHAIN" "$FINGERPRINT" > "$OBJ.toolchain"
+          cd src
+          ci/ebpf-objects.sh build legacy-tc
 
       - name: Start Docker for native ARM64 musl build
         run: |
