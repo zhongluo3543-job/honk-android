@@ -277,7 +277,7 @@ fn reload_fences_each_restore_row_even_if_policy_returns() {
 
 
 #[tokio::test]
-async fn restores_real_legacy_v2_resolve_row() {
+async fn restores_legacy_v2_resolve_row() {
     fn put_field(out: &mut Vec<u8>, value: &[u8]) {
         out.extend_from_slice(&(value.len() as u32).to_be_bytes());
         out.extend_from_slice(value);
@@ -292,7 +292,7 @@ async fn restores_real_legacy_v2_resolve_row() {
     put_field(&mut legacy_key, query.canonical_wire());
     legacy_key.push(3); // IngressProfile::Internal
     legacy_key.push(1); // policy present
-    legacy_key.extend_from_slice(p.policy.digest());
+    legacy_key.extend_from_slice(&p.policy.0);
     put_field(&mut legacy_key, b"legacy canonical policy payload");
     legacy_key.push(0); // RequestScope::Upstream
     put_field(&mut legacy_key, b"first");
@@ -305,6 +305,21 @@ async fn restores_real_legacy_v2_resolve_row() {
     legacy_row.extend_from_slice(&expires.to_be_bytes());
     put_field(&mut legacy_row, &legacy_key);
     put_field(&mut legacy_row, &response);
+
+    // A legacy row with a different policy fingerprint must never be restored.
+    let mut mismatched_key = legacy_key.clone();
+    let digest_offset = 4 + query.canonical_wire().len() + 1 + 1;
+    mismatched_key[digest_offset] ^= 0x80;
+    let mismatched_suffix = crate::configuration::digest(&mismatched_key);
+    let mut mismatched_row = b"HDNS".to_vec();
+    mismatched_row.push(2);
+    mismatched_row.extend_from_slice(&expires.to_be_bytes());
+    put_field(&mut mismatched_row, &mismatched_key);
+    put_field(&mut mismatched_row, &response);
+    assert!(matches!(
+        codec::decode(&mismatched_suffix, &mismatched_row, &p, unix_now()),
+        Err(codec::DecodeError::PolicyMismatch)
+    ));
 
     let dir = tempfile::tempdir().unwrap();
     let db = test_db(&dir);
