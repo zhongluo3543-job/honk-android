@@ -277,7 +277,7 @@ fn reload_fences_each_restore_row_even_if_policy_returns() {
 
 
 #[tokio::test]
-async fn restores_legacy_v2_resolve_row() {
+async fn restores_v2_envelope_when_policy_fingerprint_matches() {
     fn put_field(out: &mut Vec<u8>, value: &[u8]) {
         out.extend_from_slice(&(value.len() as u32).to_be_bytes());
         out.extend_from_slice(value);
