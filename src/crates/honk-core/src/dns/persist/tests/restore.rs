@@ -284,7 +284,7 @@ async fn restores_real_legacy_v2_resolve_row() {
     }
 
     let p = pipeline(600);
-    let (key, response, query) = fixture(IngressProfile::Internal, "first");
+    let (_, response, query) = fixture(IngressProfile::Internal, "first");
 
     // Build the exact HDNS v2 layout written by the previous codec:
     // magic, version, expiry, length-prefixed key, length-prefixed response.
@@ -331,8 +331,7 @@ async fn restores_real_legacy_v2_resolve_row() {
     assert_eq!(hit.source, Source::Cache);
     assert_eq!(&hit.rendered[..2], &[0x43, 0x21]);
     assert_eq!(hit.answer.resolver.as_ref(), "first");
-    assert_eq!(hit.answer.template.wire(), response.as_slice());
+    assert_eq!(hit.answer.template.wire().as_ref(), response.as_slice());
 
     actor.shutdown().await.unwrap();
-    let _ = key;
 }
