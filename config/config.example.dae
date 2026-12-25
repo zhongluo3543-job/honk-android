@@ -24,7 +24,7 @@ global {
   tcp_check_url: 'https://cp.cloudflare.com/generate_204', 'http://connectivitycheck.platform.hicloud.com/generate_204'
   tcp_check_http_method: HEAD
   udp_check_dns: 'dns.google:53', '1.1.1.1:53'
-  check_interval: 3600s
+  check_interval: 60s
   check_tolerance: 50ms
   tls_implementation: utls
   utls_imitate: chrome_auto
