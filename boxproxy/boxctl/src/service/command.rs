@@ -31,13 +31,14 @@ pub(super) fn core_run_command(config: &Config) -> (String, Vec<String>) {
         "xray" => args.extend(["run".into(), "-confdir".into(), dir]),
         "v2fly" => args.extend(["run".into(), "-d".into(), dir]),
         "hysteria" => args.extend(["-c".into(), file]),
+        // Use Honk's file-backed configuration mode. The Android app edits
+        // the canonical -c file and restarts the service to apply every change.
+        // Do not enable --store db: that makes Honk ignore later edits to -c.
         "honk" => args.extend([
             "-d".into(),
             format!("{dir}/data"),
             "-c".into(),
             file,
-            "--store".into(),
-            "db".into(),
         ]),
         _ => {}
     }
