@@ -1,0 +1,123 @@
+name: Build Android boxproxy Components
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional boxproxy release version (for example 0.1.1); blank increments the latest boxproxy tag"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: honk-boxproxy-components
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: ${{ github.ref == 'refs/heads/core-release-pipeline' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Core repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-unknown-linux-musl
+
+      - name: Install native build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools binutils
+
+      - name: Validate component release version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG="$(git tag --list 'boxproxy-v[0-9]*' --sort=-version:refname | head -n1)"
+          CURRENT="${LATEST_TAG#boxproxy-v}"
+          if [ -z "$CURRENT" ]; then
+            CURRENT="$(sed -nE 's/^version = "([^"]+)"$/\1/p' boxproxy/Cargo.toml | head -n1)"
+          fi
+          test -n "$CURRENT"
+          RELEASE_VERSION="$REQUESTED_VERSION"
+          if [ -z "$RELEASE_VERSION" ]; then
+            IFS=. read -r MAJOR MINOR PATCH <<< "$CURRENT"
+            RELEASE_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_version must be numeric semver" >&2; exit 1; }
+          HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$RELEASE_VERSION" | sort -V | tail -n1)"
+          [ "$HIGHEST" = "$RELEASE_VERSION" ] && [ "$CURRENT" != "$RELEASE_VERSION" ] || {
+            echo "Requested version $RELEASE_VERSION must be greater than $CURRENT" >&2
+            exit 1
+          }
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Test boxctl and boxbpf
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.99.1 test --manifest-path boxproxy/Cargo.toml -p boxctl -p boxbpf-rs
+
+      - name: Build only boxctl and boxbpf
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CC_aarch64_unknown_linux_musl=musl-gcc
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          cargo +1.99.1 build --manifest-path boxproxy/Cargo.toml --release --target aarch64-unknown-linux-musl -p boxctl -p boxbpf-rs
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxctl
+          test -s boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf
+
+      - name: Verify and package component assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxctl dist/boxctl
+          install -m 0755 boxproxy/target/aarch64-unknown-linux-musl/release/boxbpf dist/boxbpf
+          for binary in dist/boxctl dist/boxbpf; do
+            readelf -h "$binary" | grep -Eq 'Class:[[:space:]]+ELF64'
+            readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+AArch64'
+          done
+          (cd dist && sha256sum boxctl boxbpf > SHA256SUMS.txt)
+          cat > dist/release-manifest.json <<EOF
+          {
+            "version": "${{ steps.version.outputs.version }}",
+            "source_repository": "zhongluo3543-job/Honk-Android",
+            "source_branch": "core-release-pipeline",
+            "source_commit": "${GITHUB_SHA}",
+            "android_architecture": "aarch64",
+            "target": "aarch64-unknown-linux-musl",
+            "assets": ["boxctl", "boxbpf", "SHA256SUMS.txt"]
+          }
+          EOF
+
+      - name: Publish boxproxy component release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: boxproxy-v${{ steps.version.outputs.version }}
+          name: Honk Android boxproxy v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: false
+          files: |
+            dist/boxctl
+            dist/boxbpf
+            dist/SHA256SUMS.txt
+            dist/release-manifest.json
+          fail_on_unmatched_files: true
