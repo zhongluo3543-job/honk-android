@@ -1,6 +1,13 @@
 name: Build Android boxproxy Components
 
 on:
+  push:
+    branches: [core-release-pipeline]
+    paths:
+      - ".github/workflows/boxproxy-components.yml"
+      - "boxproxy/Cargo.toml"
+      - "boxproxy/boxctl/**"
+      - "boxproxy/boxbpf-rs/**"
   workflow_dispatch:
     inputs:
       release_version:
