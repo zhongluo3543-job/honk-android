@@ -39,6 +39,9 @@ pub fn start(config: &Config, runner: &Runner) -> Result<()> {
 
 fn start_inner(config: &Config, runner: &Runner) -> Result<()> {
     ensure_dirs(config)?;
+    if !runner.dry_run() && config.bin_name == "honk" {
+        crate::core_config::write_honk_runtime_config(config)?;
+    }
     validate_core(config)?;
     clear_run_log(config)?;
 
@@ -64,14 +67,6 @@ fn start_inner(config: &Config, runner: &Runner) -> Result<()> {
 
     prepare_permissions(config, runner)?;
     run_config_check(config, runner)?;
-
-    if !runner.dry_run() && config.bin_name == "honk" {
-        let runtime = config.runtime_config_path();
-        if let Some(parent) = runtime.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::copy(config.source_config_path(), runtime);
-    }
 
     let envs = core_env(config);
     let (program, args) = core_run_command(config);
