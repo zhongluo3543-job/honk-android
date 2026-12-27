@@ -115,8 +115,14 @@ pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
 
     let lpm4 = map_create(BPF_MAP_TYPE_LPM_TRIE, 8, 4, lpm4_max, BPF_F_NO_PREALLOC, "box_cidr4_lpm")
         .map_err(|e| format!("create box_cidr4_lpm: {e}"))?;
-    let lpm6 = map_create(BPF_MAP_TYPE_LPM_TRIE, 20, 4, lpm6_max, BPF_F_NO_PREALLOC, "box_cidr6_lpm")
-        .map_err(|e| format!("create box_cidr6_lpm: {e}"))?;
+    let lpm6 = if cfg.ipv6 {
+        Some(
+            map_create(BPF_MAP_TYPE_LPM_TRIE, 20, 4, lpm6_max, BPF_F_NO_PREALLOC, "box_cidr6_lpm")
+                .map_err(|e| format!("create box_cidr6_lpm: {e}"))?,
+        )
+    } else {
+        None
+    };
     let force_map = map_create(BPF_MAP_TYPE_HASH, 4, 4, force_max, BPF_F_NO_PREALLOC, "box_force_uid_set")
         .map_err(|e| format!("create box_force_uid_set: {e}"))?;
     let app_map = map_create(BPF_MAP_TYPE_HASH, 4, 4, app_max, BPF_F_NO_PREALLOC, "box_app_uid_set")
@@ -128,8 +134,10 @@ pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
     for k in &cfg.cidr4 {
         let _ = map_update_elem(lpm4.raw(), k, &one);
     }
-    for k in &cfg.cidr6 {
-        let _ = map_update_elem(lpm6.raw(), k, &one);
+    if let Some(lpm6) = &lpm6 {
+        for k in &cfg.cidr6 {
+            let _ = map_update_elem(lpm6.raw(), k, &one);
+        }
     }
     for u in &cfg.force_uids {
         let _ = map_update_elem(force_map.raw(), u, &one);
@@ -158,13 +166,16 @@ pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
     map_update_elem(cfg_map.raw(), &zero, &runtime)
         .map_err(|e| format!("update box_runtime_cfg: {e}"))?;
 
-    for (name, fd) in [
+    let mut maps = vec![
         ("box_cidr4_lpm", lpm4.raw()),
-        ("box_cidr6_lpm", lpm6.raw()),
         ("box_force_uid_set", force_map.raw()),
         ("box_app_uid_set", app_map.raw()),
         ("box_runtime_cfg", cfg_map.raw()),
-    ] {
+    ];
+    if let Some(lpm6) = &lpm6 {
+        maps.push(("box_cidr6_lpm", lpm6.raw()));
+    }
+    for (name, fd) in maps {
         obj_pin(fd, &pin_path(name)).map_err(|e| format!("pin {name}: {e}"))?;
     }
 
@@ -197,6 +208,9 @@ pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
     }
 
     if cfg.ipv6 {
+        let lpm6 = lpm6
+            .as_ref()
+            .ok_or_else(|| "IPv6 matcher enabled without an LPM map".to_string())?;
         let cidr_out6 = load_with_fallback("box_cidr_out6", |m| {
             assemble_cidr6_matcher(lpm6.raw(), cfg_map.raw(), m)
         })?;
