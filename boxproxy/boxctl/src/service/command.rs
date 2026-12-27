@@ -1,9 +1,17 @@
 use super::*;
 
+fn core_launch_config_path(config: &Config) -> &Path {
+    if config.bin_name == "honk" {
+        config.runtime_config_path()
+    } else {
+        config.launch_config_path()
+    }
+}
+
 pub(super) fn core_check_command(config: &Config) -> (String, Vec<String>) {
     let bin = config.bin_path.to_string_lossy().to_string();
     let dir = config.core_dir().to_string_lossy().to_string();
-    let file = config.launch_config_path().to_string_lossy().to_string();
+    let file = core_launch_config_path(config).to_string_lossy().to_string();
 
     match config.bin_name.as_str() {
         "mihomo" | "meow" => (bin, vec!["-t".into(), "-d".into(), dir, "-f".into(), file]),
@@ -22,7 +30,7 @@ pub(super) fn core_check_command(config: &Config) -> (String, Vec<String>) {
 pub(super) fn core_run_command(config: &Config) -> (String, Vec<String>) {
     let mut args = Vec::new();
     let dir = config.core_dir().to_string_lossy().to_string();
-    let file = config.launch_config_path().to_string_lossy().to_string();
+    let file = core_launch_config_path(config).to_string_lossy().to_string();
     let bin = config.bin_path.to_string_lossy().to_string();
 
     match config.bin_name.as_str() {
