@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 mod common;
+mod honk;
 mod meow;
 mod mihomo;
 mod sing_box;
@@ -30,17 +31,7 @@ pub fn sync(config: &Config) -> Result<()> {
         "mihomo" => sync_mihomo(config),
         "meow" => sync_meow(config),
         "sing-box" => sync_sing_box(config),
-        "honk" => {
-            let source = config.source_config_path();
-            if let Ok(content) = fs::read_to_string(source) {
-                let _ = write_atomic_runtime_config(
-                    source,
-                    config.runtime_config_path(),
-                    &content,
-                );
-            }
-            Ok(())
-        }
+        "honk" => honk::write_runtime_config(config),
         "hysteria" | "xray" | "v2fly" => {
             if config.auto_sync_config {
                 logger::warn_key(
@@ -53,6 +44,10 @@ pub fn sync(config: &Config) -> Result<()> {
         }
         other => Err(format!("unknown core: {other}")),
     }
+}
+
+pub(crate) fn write_honk_runtime_config(config: &Config) -> Result<()> {
+    honk::write_runtime_config(config)
 }
 
 pub(crate) fn ensure_network_mode_supported(config: &Config) -> Result<()> {

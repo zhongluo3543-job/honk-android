@@ -1,0 +1,239 @@
+use super::*;
+use std::collections::BTreeSet;
+use std::process::Command;
+
+/// Write Honk's runtime startup config without touching the user's source file.
+///
+/// Android keeps IPv6 default routes in per-network policy tables. A plain
+/// `wan_interface: auto` probe can miss a secondary IPv6-capable cellular/Wi-Fi
+/// interface, leaving that interface unhooked by Honk's TC programs. Explicitly
+/// adding the currently active global-IPv6 default interfaces next to `auto`
+/// keeps Honk bound to every IPv6 exit while still allowing future networks to
+/// resolve through `auto`.
+pub(in crate::core_config) fn write_runtime_config(config: &Config) -> Result<()> {
+    let source = config.source_config_path();
+    let runtime = config.runtime_config_path();
+    let source_text = fs::read_to_string(source)
+        .map_err(|err| format!("read honk config {} failed: {err}", source.display()))?;
+
+    let interfaces = active_ipv6_default_interfaces();
+    let runtime_text = if interfaces.is_empty() {
+        source_text
+    } else {
+        extend_auto_wan_interfaces(&source_text, &interfaces)
+    };
+
+    logger::info_key(
+        config,
+        LogKey::CoreConfigSyncBegin,
+        &[
+            arg("core", "honk"),
+            arg("mode", config.network_mode),
+            arg("config", runtime.display()),
+        ],
+    );
+
+    if write_atomic_runtime_config(source, runtime, &runtime_text)? {
+        logger::info_key(
+            config,
+            LogKey::CoreConfigSyncUpdated,
+            &[arg("core", "honk")],
+        );
+    } else {
+        logger::debug_key(
+            config,
+            LogKey::CoreConfigSyncNoChange,
+            &[arg("core", "honk")],
+        );
+    }
+    Ok(())
+}
+
+fn extend_auto_wan_interfaces(text: &str, interfaces: &[String]) -> String {
+    let had_trailing_newline = text.ends_with('\n');
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+    let Some(index) = find_wan_interface_line(&lines) else {
+        return text.to_owned();
+    };
+    let line = &lines[index];
+    let indent_len = line.len() - line.trim_start().len();
+    let indent = &line[..indent_len];
+    let (code, comment) = match line.split_once('#') {
+        Some((code, comment)) => (code, Some(comment)),
+        None => (line.as_str(), None),
+    };
+    let Some((_, value)) = code.trim_start().split_once(':') else {
+        return text.to_owned();
+    };
+    let mut items: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if !items
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case("auto"))
+    {
+        return text.to_owned();
+    }
+
+    let mut changed = false;
+    for interface in interfaces {
+        if !items
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(interface))
+        {
+            items.push(interface.clone());
+            changed = true;
+        }
+    }
+    if !changed {
+        return text.to_owned();
+    }
+
+    let mut updated = format!("{indent}wan_interface: {}", items.join(", "));
+    if let Some(comment) = comment {
+        updated.push_str("  #");
+        updated.push_str(comment);
+    }
+    lines[index] = updated;
+    let mut output = lines.join("\n");
+    if had_trailing_newline {
+        output.push('\n');
+    }
+    output
+}
+
+fn find_wan_interface_line(lines: &[String]) -> Option<usize> {
+    lines.iter().position(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        trimmed
+            .strip_prefix("wan_interface")
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    })
+}
+
+fn active_ipv6_default_interfaces() -> Vec<String> {
+    let global = global_ipv6_interfaces();
+    if global.is_empty() {
+        return Vec::new();
+    }
+    let mut names = BTreeSet::new();
+    if let Some(text) = ipv6_route_table_output() {
+        for line in text.lines() {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            if tokens.first().copied() != Some("default") {
+                continue;
+            }
+            let Some(index) = tokens.iter().position(|token| *token == "dev") else {
+                continue;
+            };
+            let Some(name) = tokens.get(index + 1) else {
+                continue;
+            };
+            if is_usable_wan_interface(name) && global.contains(*name) {
+                names.insert((*name).to_owned());
+            }
+        }
+    }
+    if names.is_empty() {
+        // Some Android `ip` builds do not implement `route show table all`.
+        // `/proc/net/ipv6_route` still exposes main-table default routes; add
+        // any global-IPv6 interface found there as a bounded fallback.
+        if let Ok(text) = fs::read_to_string("/proc/net/ipv6_route") {
+            for line in text.lines() {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                if tokens.len() < 10
+                    || tokens[0] != "00000000000000000000000000000000"
+                    || tokens[1] != "00"
+                {
+                    continue;
+                }
+                let name = tokens[9];
+                if is_usable_wan_interface(name) && global.contains(name) {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn ipv6_route_table_output() -> Option<String> {
+    for program in ["ip", "/system/bin/ip", "/vendor/bin/ip"] {
+        let Ok(output) = Command::new(program)
+            .args(["-6", "route", "show", "table", "all"])
+            .output()
+        else {
+            continue;
+        };
+        if output.status.success() {
+            return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+    None
+}
+
+fn global_ipv6_interfaces() -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(text) = fs::read_to_string("/proc/net/if_inet6") else {
+        return names;
+    };
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 6 || tokens[3] != "00" {
+            continue;
+        }
+        let name = tokens[5];
+        if is_usable_wan_interface(name) {
+            names.insert(name.to_owned());
+        }
+    }
+    names
+}
+
+fn is_usable_wan_interface(name: &str) -> bool {
+    !name.is_empty()
+        && name != "lo"
+        && name != "dummy0"
+        && !name.starts_with("ifb")
+        && !name.starts_with("dae")
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_active_ipv6_interfaces_next_to_auto_and_is_idempotent() {
+        let text = "global {\n  wan_interface: auto # keep\n  lan_interface: wlan2\n}\n";
+        let once = extend_auto_wan_interfaces(
+            text,
+            &["rmnet_data5".to_string(), "rmnet_data1".to_string()],
+        );
+        assert!(once.contains(
+            "wan_interface: auto, rmnet_data5, rmnet_data1  # keep"
+        ));
+        let twice = extend_auto_wan_interfaces(
+            &once,
+            &["rmnet_data5".to_string(), "rmnet_data1".to_string()],
+        );
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn leaves_explicit_interfaces_untouched() {
+        let text = "global {\n  wan_interface: wlan0\n}\n";
+        assert_eq!(
+            extend_auto_wan_interfaces(text, &["rmnet_data5".to_string()]),
+            text
+        );
+    }
+}
