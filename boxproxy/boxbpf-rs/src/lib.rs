@@ -94,6 +94,20 @@ pub fn apply_config(path: &Path) -> Result<(), String> {
 
 pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
     ensure_bpffs_dir()?;
+    if !cfg.ipv6 {
+        // Do not leave stale IPv6 matcher pins behind after switching from
+        // enable to bypass; an old iptables rule could still reference them.
+        // The IPv6 LPM map is also dropped so a later enable starts clean.
+        for name in [
+            "box_cidr_out6",
+            "box_cidr_pre6",
+            "box_force_out6",
+            "box_uid_out6",
+            "box_cidr6_lpm",
+        ] {
+            let _ = fs::remove_file(pin_path(name));
+        }
+    }
     let lpm4_max = (cfg.cidr4.len() as u32).clamp(64, 65536);
     let lpm6_max = (cfg.cidr6.len() as u32).clamp(64, 65536);
     let force_max = (cfg.force_uids.len() as u32).clamp(64, 8192);
@@ -125,8 +139,18 @@ pub fn apply_runtime(cfg: &BoxBpfConfig) -> Result<(), String> {
     }
 
     let zero: u32 = 0;
+    // boxctl selects whitelist/blacklist through the iptables rule direction
+    // and may omit appMode in its JSON. A non-empty app UID list must still
+    // enable the matcher instead of silently disabling it.
+    let app_mode = if cfg.app_mode != 0 {
+        cfg.app_mode
+    } else if cfg.app_uids.is_empty() {
+        0
+    } else {
+        1
+    };
     let runtime = RuntimeCfg {
-        app_mode: cfg.app_mode,
+        app_mode,
         cidr4_enabled: if cfg.cidr4.is_empty() { 0 } else { 1 },
         cidr6_enabled: if cfg.ipv6 && !cfg.cidr6.is_empty() { 1 } else { 0 },
         force_enabled: if cfg.force_uids.is_empty() { 0 } else { 1 },
