@@ -67,7 +67,7 @@ fn extend_auto_wan_interfaces(text: &str, interfaces: &[String]) -> String {
     };
     let mut items: Vec<String> = value
         .split(',')
-        .map(str::trim)
+        .map(|item| item.trim().trim_matches(|ch| ch == '\'' || ch == '"'))
         .filter(|item| !item.is_empty())
         .map(ToOwned::to_owned)
         .collect();
@@ -142,8 +142,8 @@ fn active_ipv6_default_interfaces() -> Vec<String> {
     }
     if names.is_empty() {
         // Some Android `ip` builds do not implement `route show table all`.
-        // `/proc/net/ipv6_route` still exposes main-table default routes; add
-        // any global-IPv6 interface found there as a bounded fallback.
+        // `/proc/net/ipv6_route` still exposes default routes without shelling
+        // out; add any global-IPv6 interface found there as a bounded fallback.
         if let Ok(text) = fs::read_to_string("/proc/net/ipv6_route") {
             for line in text.lines() {
                 let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -160,7 +160,31 @@ fn active_ipv6_default_interfaces() -> Vec<String> {
             }
         }
     }
+    if names.is_empty() {
+        // Last-resort fail-safe for ROMs where route enumeration is restricted:
+        // bind every running interface that owns a global IPv6 address. This
+        // prevents an IPv6-capable cellular path from escaping Honk's TC hooks
+        // when Android keeps its default route outside the tables we can read.
+        for name in &global {
+            if interface_is_up_and_running(name) {
+                names.insert(name.clone());
+            }
+        }
+    }
     names.into_iter().collect()
+}
+
+fn interface_is_up_and_running(name: &str) -> bool {
+    let path = Path::new("/sys/class/net").join(name).join("flags");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(flags) = u32::from_str_radix(raw.trim().trim_start_matches("0x"), 16) else {
+        return false;
+    };
+    const IFF_UP: u32 = 0x1;
+    const IFF_RUNNING: u32 = 0x40;
+    flags & IFF_UP != 0 && flags & IFF_RUNNING != 0
 }
 
 fn ipv6_route_table_output() -> Option<String> {
@@ -234,6 +258,17 @@ mod tests {
         assert_eq!(
             extend_auto_wan_interfaces(text, &["rmnet_data5".to_string()]),
             text
+        );
+    }
+
+    #[test]
+    fn quoted_auto_is_recognized_and_normalized() {
+        let text = "global {\n  wan_interface: 'auto'\n}\n";
+        let updated = extend_auto_wan_interfaces(text, &["rmnet_data5".to_string()]);
+        assert!(updated.contains("wan_interface: auto, rmnet_data5"));
+        assert_eq!(
+            updated,
+            extend_auto_wan_interfaces(&updated, &["rmnet_data5".to_string()])
         );
     }
 }
