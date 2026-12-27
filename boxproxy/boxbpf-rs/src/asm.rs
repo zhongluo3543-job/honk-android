@@ -198,39 +198,20 @@ pub fn assemble_uid_matcher(uid_map_fd: i32, cfg_fd: i32, force_mode: bool) -> V
     p.push(BpfInsn::alu64_imm(BPF_ADD, BPF_REG_2, -8));
     p.push(BpfInsn::call(BPF_FUNC_MAP_LOOKUP_ELEM));
 
-    if force_mode {
-        let j_miss = p.len();
-        p.push(BpfInsn::jmp_imm(BPF_JEQ, BPF_REG_0, 0, 0));
-        p.push(BpfInsn::mov64_imm(BPF_REG_0, 1));
-        p.push(BpfInsn::exit());
-        let ret0 = p.len();
-        p.push(BpfInsn::mov64_imm(BPF_REG_0, 0));
-        p.push(BpfInsn::exit());
-        for j in [j_no_cfg, j_disabled, j_miss] {
-            p[j].off = (ret0 - j - 1) as i16;
-        }
-    } else {
-        let j_whitelist = p.len();
-        p.push(BpfInsn::jmp_imm(BPF_JEQ, BPF_REG_7, 2, 0));
-        let j_bl_miss = p.len();
-        p.push(BpfInsn::jmp_imm(BPF_JEQ, BPF_REG_0, 0, 0));
-        p.push(BpfInsn::mov64_imm(BPF_REG_0, 1));
-        p.push(BpfInsn::exit());
-
-        let wl_idx = p.len();
-        let j_wl_hit = p.len();
-        p.push(BpfInsn::jmp_imm(BPF_JNE, BPF_REG_0, 0, 0));
-        p.push(BpfInsn::mov64_imm(BPF_REG_0, 1));
-        p.push(BpfInsn::exit());
-
-        let ret0 = p.len();
-        p.push(BpfInsn::mov64_imm(BPF_REG_0, 0));
-        p.push(BpfInsn::exit());
-
-        p[j_whitelist].off = (wl_idx - j_whitelist - 1) as i16;
-        for j in [j_no_cfg, j_disabled, j_bl_miss, j_wl_hit] {
-            p[j].off = (ret0 - j - 1) as i16;
-        }
+    // Both force and app matchers expose the same hit semantics to iptables:
+    // a UID present in the map returns 1, everything else returns 0. boxctl
+    // applies the action direction itself (RETURN for blacklist bypass, MARK
+    // for whitelist proxy); inverting the whitelist match here caused selected
+    // apps to bypass the proxy and leak IPv6 WebRTC traffic.
+    let j_miss = p.len();
+    p.push(BpfInsn::jmp_imm(BPF_JEQ, BPF_REG_0, 0, 0));
+    p.push(BpfInsn::mov64_imm(BPF_REG_0, 1));
+    p.push(BpfInsn::exit());
+    let ret0 = p.len();
+    p.push(BpfInsn::mov64_imm(BPF_REG_0, 0));
+    p.push(BpfInsn::exit());
+    for j in [j_no_cfg, j_disabled, j_miss] {
+        p[j].off = (ret0 - j - 1) as i16;
     }
     p
 }
@@ -262,6 +243,7 @@ mod tests {
         let force = assemble_uid_matcher(5, 6, true);
         let app = assemble_uid_matcher(5, 6, false);
         assert!(force.len() >= 16);
-        assert!(app.len() > force.len());
+        assert_eq!(app.len(), force.len());
+        assert_eq!(app.last().unwrap().code, BPF_JMP | BPF_EXIT);
     }
 }
