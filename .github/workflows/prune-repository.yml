@@ -6,7 +6,7 @@ permissions:
   contents: write
 jobs:
   prune:
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
       - name: Remove files not needed by boxctl/boxbpf builds
