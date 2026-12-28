@@ -451,11 +451,11 @@ impl Config {
 }
 
 fn runtime_config_file_path(paths: &BoxPaths) -> PathBuf {
-    paths.state.join("config").join("startup-config")
+    paths.state.join("config").join("startup-config.dae")
 }
 
 fn core_uses_runtime_config(bin_name: &str) -> bool {
-    matches!(bin_name, "mihomo" | "sing-box")
+    matches!(bin_name, "mihomo" | "sing-box" | "honk")
 }
 
 #[cfg(test)]
@@ -474,14 +474,21 @@ mod tests {
 
         assert_eq!(
             runtime_config_file_path(&paths),
-            PathBuf::from("/box/run/state/config/startup-config")
+            PathBuf::from("/box/run/state/config/startup-config.dae")
+        );
+        assert_eq!(
+            runtime_config_file_path(&paths)
+                .extension()
+                .and_then(|value| value.to_str()),
+            Some("dae")
         );
     }
 
     #[test]
-    fn only_mihomo_and_sing_box_use_runtime_config() {
+    fn cores_with_runtime_config_include_honk() {
         assert!(core_uses_runtime_config("mihomo"));
         assert!(core_uses_runtime_config("sing-box"));
+        assert!(core_uses_runtime_config("honk"));
         assert!(!core_uses_runtime_config("hysteria"));
         assert!(!core_uses_runtime_config("xray"));
         assert!(!core_uses_runtime_config("v2fly"));
