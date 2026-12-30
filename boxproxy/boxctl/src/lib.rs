@@ -8,6 +8,7 @@ pub mod control;
 pub mod core_config;
 pub mod db;
 pub mod exec;
+pub mod ipv6_ula_guard;
 pub mod logger;
 pub mod monitor;
 pub mod platform;

@@ -25,7 +25,14 @@ pub(crate) fn up_from_monitor(config: &Config, runner: &Runner) -> Result<()> {
 
 fn up_inner(config: &Config, runner: &Runner, manage_monitor: bool) -> Result<()> {
     logger::info_key(config, LogKey::StartupBegin, &logger::startup_args(config));
+    if let Err(err) = crate::ipv6_ula_guard::apply(config) {
+        let _ = crate::ipv6_ula_guard::restore(config);
+        let err = format!("apply IPv6 address guard failed: {err}");
+        log_startup_failed(config, &err);
+        return Err(err);
+    }
     if let Err(err) = core_config::sync(config) {
+        let _ = crate::ipv6_ula_guard::restore(config);
         log_startup_failed(config, &err);
         return Err(err);
     }
@@ -67,6 +74,9 @@ fn up_inner(config: &Config, runner: &Runner, manage_monitor: bool) -> Result<()
 }
 
 fn rollback_startup(config: &Config, runner: &Runner, primary: String) -> String {
+    if let Err(err) = crate::ipv6_ula_guard::restore(config) {
+        eprintln!("ipv6-ula restore during rollback: {err}");
+    }
     let (service_result, rules_result) = thread::scope(|scope| {
         let rules_handle = scope.spawn(|| rules::clear(config, runner));
         let service_result = service::stop(config, runner);
@@ -131,6 +141,10 @@ fn down_inner(config: &Config, runner: &Runner, manage_monitor: bool) -> Result<
         (rules_result, service_result)
     });
 
+    let guard_result = crate::ipv6_ula_guard::restore(config);
+    if let Err(err) = guard_result {
+        eprintln!("ipv6-ula restore on stop: {err}");
+    }
     rules_result?;
     service_result?;
     if manage_monitor {

@@ -217,6 +217,11 @@ pub(super) fn handle_network_change(
         }
     }
 
+    if crate::service::is_running(live_config, runner) {
+        if let Err(err) = crate::ipv6_ula_guard::reconcile(live_config) {
+            eprintln!("ipv6-ula monitor: {err}");
+        }
+    }
     if let Err(err) = refresh_local_ip_rules_if_running(live_config, runner) {
         logger::warn_key(
             live_config,
