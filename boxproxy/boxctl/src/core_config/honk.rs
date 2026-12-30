@@ -71,10 +71,7 @@ fn extend_auto_wan_interfaces(text: &str, interfaces: &[String]) -> String {
         .filter(|item| !item.is_empty())
         .map(ToOwned::to_owned)
         .collect();
-    if !items
-        .iter()
-        .any(|item| item.eq_ignore_ascii_case("auto"))
-    {
+    if !items.iter().any(|item| item.eq_ignore_ascii_case("auto")) {
         return text.to_owned();
     }
 
@@ -171,7 +168,75 @@ fn active_ipv6_default_interfaces() -> Vec<String> {
             }
         }
     }
+    // Do not drop an unknown WAN when dumpsys is unavailable or the ROM
+    // changes its format. This filter applies only to generated additions.
+    if !names.is_empty() {
+        if let Ok(out) = Command::new("/system/bin/dumpsys")
+            .args(["-t", "2", "connectivity"])
+            .output()
+        {
+            if out.status.success() {
+                exclude_ims(&mut names, &String::from_utf8_lossy(&out.stdout));
+            }
+        }
+    }
     names.into_iter().collect()
+}
+
+fn exclude_ims(names: &mut BTreeSet<String>, dump: &str) {
+    let mut ims = BTreeSet::new();
+    let mut keep = BTreeSet::new();
+    for line in dump
+        .lines()
+        .map(str::trim_start)
+        .filter(|s| s.starts_with("NetworkAgentInfo{network{"))
+    {
+        let Some((_, lp)) = line.split_once("lp{{InterfaceName: ") else {
+            continue;
+        };
+        let Some(name) = lp.split_whitespace().next() else {
+            continue;
+        };
+        let caps = lp
+            .split_once(" nc{[")
+            .and_then(|(_, s)| s.split_once("Capabilities: "))
+            .and_then(|(_, s)| s.split_whitespace().next())
+            .unwrap_or("");
+        let mut flags = caps.split('&');
+        if flags.clone().any(|v| v == "IMS") && !flags.any(|v| v == "INTERNET") {
+            ims.insert(name);
+        } else {
+            keep.insert(name);
+        }
+    }
+    names.retain(|s| !ims.contains(s.as_str()) || keep.contains(s.as_str()));
+}
+
+#[cfg(test)]
+mod ims_tests {
+    use super::*;
+    fn check(caps: &[&str], expected: bool) {
+        let mut names = BTreeSet::from(["cell".to_string(), "wifi".to_string()]);
+        let dump = caps.iter().map(|c| format!("  NetworkAgentInfo{{network{{1}} lp{{{{InterfaceName: cell X}}}} nc{{[ Transports: CELLULAR Capabilities: {c} X\n")).collect::<String>();
+        exclude_ims(&mut names, &dump);
+        assert_eq!(names.contains("cell"), expected);
+        assert!(names.contains("wifi"));
+    }
+    #[test]
+    fn ims_only() {
+        check(&["IMS&VALIDATED"], false)
+    }
+    #[test]
+    fn shared_interface() {
+        check(&["IMS", "INTERNET"], true);
+        check(&["INTERNET&IMS"], true)
+    }
+    #[test]
+    fn missing_info() {
+        check(&[], true);
+        check(&["NOT_IMS"], true);
+        check(&["IMS", ""], true)
+    }
 }
 
 fn interface_is_up_and_running(name: &str) -> bool {
@@ -242,9 +307,7 @@ mod tests {
             text,
             &["rmnet_data5".to_string(), "rmnet_data1".to_string()],
         );
-        assert!(once.contains(
-            "wan_interface: auto, rmnet_data5, rmnet_data1  # keep"
-        ));
+        assert!(once.contains("wan_interface: auto, rmnet_data5, rmnet_data1  # keep"));
         let twice = extend_auto_wan_interfaces(
             &once,
             &["rmnet_data5".to_string(), "rmnet_data1".to_string()],
