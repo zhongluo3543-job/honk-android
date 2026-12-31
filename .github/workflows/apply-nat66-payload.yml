@@ -17,6 +17,7 @@ jobs:
           fetch-depth: 0
       - name: Reconstruct and commit NAT66 integration
         run: |
+          exec > >(tee /tmp/nat66-debug.log) 2>&1
           set -euxo pipefail
           test -f nat66-repairs.json
           python3 - <<'PY'
@@ -37,3 +38,37 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'Integrate WAN NAT66 into boxctl'
           git push origin HEAD:release/nat66-integration
+      - name: Upload debug log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, base64, json, urllib.request, urllib.error
+          try:
+              data = open('/tmp/nat66-debug.log', 'rb').read()[-30000:]
+          except Exception:
+              data = b'no debug log'
+          token = os.environ['GH_TOKEN']
+          repo = os.environ['REPO']
+          path = 'nat66-debug.txt'
+          url = f'https://api.github.com/repos/{repo}/contents/{path}'
+          headers = {'Authorization': 'Bearer ' + token, 'User-Agent': 'actions', 'Content-Type': 'application/json'}
+          sha = None
+          try:
+              req = urllib.request.Request(url + '?ref=release/nat66-integration', headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  sha = json.load(r).get('sha')
+          except Exception:
+              pass
+          payload = {'message': 'debug nat66 workflow', 'content': base64.b64encode(data).decode(), 'branch': 'release/nat66-integration'}
+          if sha:
+              payload['sha'] = sha
+          req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method='PUT')
+          try:
+              urllib.request.urlopen(req, timeout=20).read()
+              print('debug uploaded')
+          except urllib.error.HTTPError as e:
+              print('debug upload failed', e.code, e.read()[:500])
+          PY
