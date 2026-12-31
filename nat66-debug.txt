@@ -1,0 +1,54 @@
++ test -f nat66-repairs.json
++ python3 -
++ cat nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06
++ base64 -d
++ tee /tmp/nat66.tar.xz
++ tar -xJf - -C .
++ sha256sum /tmp/nat66.tar.xz
+2bef5c4bd72ab62e7380b3bc66a797ebc9cc88051e3e68e4cd51c58585244c57  /tmp/nat66.tar.xz
++ git rm -f nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 nat66-repairs.json
+rm 'nat66-payload-00'
+rm 'nat66-payload-01'
+rm 'nat66-payload-02'
+rm 'nat66-payload-03'
+rm 'nat66-payload-04'
+rm 'nat66-payload-05'
+rm 'nat66-payload-06'
+rm 'nat66-repairs.json'
++ git add -A
++ git status --short
+M  .github/workflows/boxproxy-components.yml
+M  README.md
+A  boxproxy/boxctl/build.rs
+M  boxproxy/boxctl/src/ipv6_ula_guard.rs
+M  boxproxy/boxctl/src/lib.rs
+A  boxproxy/boxctl/src/nat6.bpf.c
+A  boxproxy/boxctl/src/nat66.rs
+D  nat66-payload-00
+D  nat66-payload-01
+D  nat66-payload-02
+D  nat66-payload-03
+D  nat66-payload-04
+D  nat66-payload-05
+D  nat66-payload-06
+D  nat66-repairs.json
++ git config user.name 'github-actions[bot]'
++ git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
++ git commit -m 'Integrate WAN NAT66 into boxctl'
+[release/nat66-integration 55cc99a] Integrate WAN NAT66 into boxctl
+ 15 files changed, 880 insertions(+), 58 deletions(-)
+ create mode 100644 boxproxy/boxctl/build.rs
+ create mode 100644 boxproxy/boxctl/src/nat6.bpf.c
+ create mode 100644 boxproxy/boxctl/src/nat66.rs
+ delete mode 100644 nat66-payload-00
+ delete mode 100644 nat66-payload-01
+ delete mode 100644 nat66-payload-02
+ delete mode 100644 nat66-payload-03
+ delete mode 100644 nat66-payload-04
+ delete mode 100644 nat66-payload-05
+ delete mode 100644 nat66-payload-06
+ delete mode 100644 nat66-repairs.json
++ git push origin HEAD:release/nat66-integration
+To https://github.com/zhongluo3543-job/honk-android
+ ! [remote rejected] HEAD -> release/nat66-integration (refusing to allow a GitHub App to create or update workflow `.github/workflows/boxproxy-components.yml` without `workflows` permission)
+error: failed to push some refs to 'https://github.com/zhongluo3543-job/honk-android'
