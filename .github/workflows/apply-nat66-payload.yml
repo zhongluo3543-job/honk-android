@@ -17,9 +17,12 @@ jobs:
           fetch-depth: 0
       - name: Reconstruct and commit NAT66 integration
         run: |
+          if [ ! -f nat66-repairs.json ]; then
+            echo "already applied"
+            exit 0
+          fi
           exec > >(tee /tmp/nat66-debug.log) 2>&1
           set -euxo pipefail
-          test -f nat66-repairs.json
           python3 - <<'PY'
           import json, pathlib
           repairs = json.loads(pathlib.Path('nat66-repairs.json').read_text())
@@ -31,7 +34,8 @@ jobs:
           PY
           cat nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 | base64 -d | tee /tmp/nat66.tar.xz | tar -xJf - -C .
           sha256sum /tmp/nat66.tar.xz
-          git rm -f nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 nat66-repairs.json
+          git checkout -- .github/workflows/boxproxy-components.yml
+          git rm -f nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 nat66-repairs.json nat66-debug.txt
           git add -A
           git status --short
           git config user.name 'github-actions[bot]'
@@ -52,7 +56,7 @@ jobs:
               data = b'no debug log'
           token = os.environ['GH_TOKEN']
           repo = os.environ['REPO']
-          path = 'nat66-debug.txt'
+          path = 'nat66-debug2.txt'
           url = f'https://api.github.com/repos/{repo}/contents/{path}'
           headers = {'Authorization': 'Bearer ' + token, 'User-Agent': 'actions', 'Content-Type': 'application/json'}
           sha = None
@@ -62,7 +66,7 @@ jobs:
                   sha = json.load(r).get('sha')
           except Exception:
               pass
-          payload = {'message': 'debug nat66 workflow', 'content': base64.b64encode(data).decode(), 'branch': 'release/nat66-integration'}
+          payload = {'message': 'debug nat66 workflow 2', 'content': base64.b64encode(data).decode(), 'branch': 'release/nat66-integration'}
           if sha:
               payload['sha'] = sha
           req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method='PUT')
