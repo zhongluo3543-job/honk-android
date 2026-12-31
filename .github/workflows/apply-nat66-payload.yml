@@ -17,7 +17,8 @@ jobs:
           fetch-depth: 0
       - name: Reconstruct and commit NAT66 integration
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          test -f nat66-repairs.json
           python3 - <<'PY'
           import json, pathlib
           repairs = json.loads(pathlib.Path('nat66-repairs.json').read_text())
@@ -27,9 +28,11 @@ jobs:
               s = s[:r['pos']] + r['ins'] + s[r['pos'] + r['del']:]
               p.write_text(s)
           PY
-          cat nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 | base64 -d | tar -xJf - -C .
-          git rm -f nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 nat66-repairs.json .github/workflows/apply-nat66-payload.yml
+          cat nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 | base64 -d | tee /tmp/nat66.tar.xz | tar -xJf - -C .
+          sha256sum /tmp/nat66.tar.xz
+          git rm -f nat66-payload-00 nat66-payload-01 nat66-payload-02 nat66-payload-03 nat66-payload-04 nat66-payload-05 nat66-payload-06 nat66-repairs.json
           git add -A
+          git status --short
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'Integrate WAN NAT66 into boxctl'
