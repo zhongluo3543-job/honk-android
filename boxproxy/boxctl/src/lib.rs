@@ -11,6 +11,7 @@ pub mod exec;
 pub mod ipv6_ula_guard;
 pub mod logger;
 pub mod monitor;
+pub mod nat66;
 pub mod platform;
 pub mod resource;
 pub mod rules;

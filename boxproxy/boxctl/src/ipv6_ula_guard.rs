@@ -17,7 +17,7 @@
 //! real change is needed.
 
 use crate::config::{Config, NetworkMode};
-use crate::Result;
+use crate::{nat66, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::net::Ipv6Addr;
@@ -153,21 +153,48 @@ fn read_proc() -> Result<Vec<Addr>> {
         .map_err(|err| format!("read /proc/net/if_inet6 failed: {err}"))
 }
 
-fn ula_for(ifindex: u32) -> Option<Ipv6Addr> {
+fn sum16(addr: Ipv6Addr) -> u16 {
+    let mut sum: u32 = addr.segments().iter().map(|&w| w as u32).sum();
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum as u16
+}
+
+/// Derive a stable ULA for this interface whose one's-complement checksum is
+/// equal to the public address's checksum. Rewriting only the IPv6 address
+/// then preserves TCP/UDP/ICMPv6 pseudo-header checksums.
+fn ula_for(ifindex: u32, public: Ipv6Addr) -> Option<Ipv6Addr> {
     let index = u16::try_from(ifindex).ok()?;
     if index == 0 {
         return None;
     }
-    Some(Ipv6Addr::new(
-        ULA_PREFIX[0],
-        ULA_PREFIX[1],
-        ULA_PREFIX[2],
-        index,
-        0,
-        0,
-        0,
-        2,
-    ))
+    let p = public.segments();
+    let mut w = [0u16; 8];
+    w[0] = ULA_PREFIX[0];
+    w[1] = ULA_PREFIX[1];
+    w[2] = ULA_PREFIX[2];
+    w[3] = index;
+    w[4] = p[4] ^ 0xa5a5;
+    w[5] = p[5] ^ 0x5a5a;
+    w[6] = p[6] ^ 0x3c3c;
+    let target = (sum16(public) as u32) % 65535;
+    let partial: u32 = w[..7].iter().map(|&x| x as u32).sum::<u32>() % 65535;
+    let need = (target + 65535 - partial) % 65535;
+    w[7] = need as u16;
+    let ula = Ipv6Addr::from(w);
+    if (sum16(ula) as u32) % 65535 != target {
+        return None;
+    }
+    Some(ula)
+}
+
+fn is_our_ula(addr: Ipv6Addr, ifindex: u32) -> bool {
+    let s = addr.segments();
+    s[0] == ULA_PREFIX[0]
+        && s[1] == ULA_PREFIX[1]
+        && s[2] == ULA_PREFIX[2]
+        && s[3] == u16::try_from(ifindex).unwrap_or(0)
 }
 
 fn public_on<'a>(addrs: &'a [Addr], name: &str, ifindex: u32) -> Vec<&'a Addr> {
@@ -177,8 +204,7 @@ fn public_on<'a>(addrs: &'a [Addr], name: &str, ifindex: u32) -> Vec<&'a Addr> {
         .collect()
 }
 
-fn own_ula<'a>(addrs: &'a [Addr], name: &str, ifindex: u32) -> Option<&'a Addr> {
-    let ula = ula_for(ifindex)?;
+fn own_ula<'a>(addrs: &'a [Addr], name: &str, ifindex: u32, ula: Ipv6Addr) -> Option<&'a Addr> {
     addrs
         .iter()
         .find(|a| a.interface == name && a.ifindex == ifindex && a.address == ula)
@@ -209,12 +235,20 @@ fn write_autoconf(name: &str, value: u8) -> Result<()> {
         .map_err(|err| format!("write autoconf={value} for {name} failed: {err}"))
 }
 
+fn read_u8(path: &Path) -> Option<u8> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+fn write_u8(path: &Path, value: u8) -> std::io::Result<()> {
+    fs::write(path, format!("{value}\n"))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Entry {
     interface: String,
     ifindex: u32,
     autoconf: u8,
     addresses: Vec<String>,
+    proxy_ndp: Option<u8>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
@@ -238,7 +272,12 @@ fn load_state(config: &Config) -> Result<State> {
                 let ifindex = p[2].parse().map_err(|_| bad())?;
                 let autoconf = p[3].parse().map_err(|_| bad())?;
                 let mut addresses = Vec::new();
+                let mut proxy_ndp = None;
                 for a in &p[4..] {
+                    if let Some(value) = a.strip_prefix("proxy=") {
+                        proxy_ndp = Some(value.parse().map_err(|_| bad())?);
+                        continue;
+                    }
                     if *a != "-" {
                         parse_cidr(a).map_err(|_| bad())?;
                         addresses.push((*a).to_string());
@@ -251,6 +290,7 @@ fn load_state(config: &Config) -> Result<State> {
                     ifindex,
                     autoconf,
                     addresses,
+                    proxy_ndp,
                 });
             }
             Some("ignore") if p.len() == 3 => state
@@ -273,9 +313,13 @@ fn save_state(config: &Config, state: &State) -> Result<()> {
         } else {
             e.addresses.join(" ")
         };
+        let proxy = e
+            .proxy_ndp
+            .map(|v| format!(" proxy={v}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "guard {} {} {} {}",
-            e.interface, e.ifindex, e.autoconf, addrs
+            "guard {} {} {} {}{}",
+            e.interface, e.ifindex, e.autoconf, addrs, proxy
         ));
     }
     for (name, index) in &state.ignored {
@@ -377,6 +421,28 @@ fn del_address(config: &Config, name: &str, cidr: &str) -> Result<()> {
     run_ip(config, &["-6", "addr", "del", cidr, "dev", name])
 }
 
+fn remove_our_ulas(config: &Config, name: &str, ifindex: u32, keep: Option<Ipv6Addr>) {
+    let current = match read_proc() {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    for a in current {
+        if a.interface != name || a.ifindex != ifindex || !is_our_ula(a.address, ifindex) {
+            continue;
+        }
+        if Some(a.address) == keep {
+            continue;
+        }
+        let cidr = format!("{}/64", a.address);
+        if let Err(err) = del_address(config, name, &cidr) {
+            log(
+                config,
+                &format!("remove old guard ULA {cidr} failed: {err}"),
+            );
+        }
+    }
+}
+
 /// Parse only the connectivity dump. INTERNET (not IMS-only, not VPN) active
 /// networks are targets; user-visible interface names must be safe tokens.
 fn parse_connectivity(dump: &str) -> Vec<String> {
@@ -440,28 +506,25 @@ fn internet_interfaces() -> Result<Vec<String>> {
     Ok(targets)
 }
 
-fn ula_text(ifindex: u32) -> Option<String> {
-    ula_for(ifindex).map(|a| a.to_string())
-}
-
-/// Add our ULA and wait for DAD. Returns only after a non-tentative address is
-/// present, so public IPv6 is never removed while the replacement is tentative.
-fn ensure_ula(config: &Config, name: &str, ifindex: u32) -> Result<()> {
-    let Some(ula) = ula_text(ifindex) else {
+/// Add the checksum-neutral ULA and wait for DAD. Returns only after a
+/// non-tentative address is present, so public IPv6 is never removed while the
+/// replacement is tentative.
+fn ensure_ula(config: &Config, name: &str, ifindex: u32, public: Ipv6Addr) -> Result<Ipv6Addr> {
+    let Some(ula) = ula_for(ifindex, public) else {
         return Err(format!("invalid ifindex {ifindex} for {name}"));
     };
     let cidr = format!("{ula}/64");
     let current = read_proc()?;
-    if own_ula(&current, name, ifindex).is_some_and(|a| !a.tentative()) {
-        return Ok(());
+    if own_ula(&current, name, ifindex, ula).is_some_and(|a| !a.tentative()) {
+        return Ok(ula);
     }
-    if own_ula(&current, name, ifindex).is_none() {
+    if own_ula(&current, name, ifindex, ula).is_none() {
         add_address(config, name, &cidr)?;
     }
     for _ in 0..30 {
         let current = read_proc()?;
-        if own_ula(&current, name, ifindex).is_some_and(|a| !a.tentative()) {
-            return Ok(());
+        if own_ula(&current, name, ifindex, ula).is_some_and(|a| !a.tentative()) {
+            return Ok(ula);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -471,6 +534,7 @@ fn ensure_ula(config: &Config, name: &str, ifindex: u32) -> Result<()> {
 fn restore_entry(config: &Config, entry: &Entry, addrs: &[Addr]) -> bool {
     let name = &entry.interface;
     let Some(current_index) = sys_ifindex(name) else {
+        nat66::disable_interface(entry.ifindex);
         log(
             config,
             &format!("{} disappeared before restore; dropped", name),
@@ -479,6 +543,7 @@ fn restore_entry(config: &Config, entry: &Entry, addrs: &[Addr]) -> bool {
     };
     if current_index != entry.ifindex {
         // A recreated interface has a fresh network; never apply stale prefixes.
+        nat66::disable_interface(entry.ifindex);
         log(
             config,
             &format!("{name} has a new ifindex; old state dropped"),
@@ -525,19 +590,119 @@ fn restore_entry(config: &Config, entry: &Entry, addrs: &[Addr]) -> bool {
             ok = false;
         }
     }
-    if let Some(ula) = ula_text(entry.ifindex) {
-        if own_ula(&after_add, name, entry.ifindex).is_some() {
-            let cidr = format!("{ula}/64");
-            if let Err(err) = del_address(config, name, &cidr) {
-                log(config, &err);
-                ok = false;
-            }
+    if ok {
+        // Restore the public address before disabling NAT66 and removing the
+        // ULA. Otherwise inbound packets could still be rewritten to a ULA
+        // that no longer exists.
+        clear_proxy_ndp(config, name, entry);
+        nat66::disable_interface(entry.ifindex);
+        remove_our_ulas(config, name, entry.ifindex, None);
+        let final_addrs = read_proc().unwrap_or_default();
+        if final_addrs.iter().any(|a| {
+            a.interface == *name
+                && a.ifindex == entry.ifindex
+                && is_our_ula(a.address, entry.ifindex)
+        }) {
+            log(config, &format!("failed to remove guard ULA from {name}"));
+            ok = false;
         }
     }
     if ok {
         log(config, &format!("restored IPv6 on {name}"));
     }
     ok
+}
+
+fn interface_is_ethernet(name: &str) -> bool {
+    fs::read_to_string(Path::new("/sys/class/net").join(name).join("type"))
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        == Some(1)
+}
+
+fn proxy_ndp_path(name: &str) -> PathBuf {
+    Path::new("/proc/sys/net/ipv6/conf")
+        .join(name)
+        .join("proxy_ndp")
+}
+
+fn set_proxy_ndp(
+    config: &Config,
+    name: &str,
+    public: Ipv6Addr,
+    entry: &mut Entry,
+    state: &mut State,
+) {
+    if !interface_is_ethernet(name) {
+        return;
+    }
+    let path = proxy_ndp_path(name);
+    let original = read_u8(&path).unwrap_or(0);
+    if entry.proxy_ndp.is_none() {
+        entry.proxy_ndp = Some(original);
+        if let Err(err) = save_state(config, state) {
+            log(config, &format!("save proxy_ndp state failed: {err}"));
+        }
+    }
+    if let Err(err) = write_u8(&path, 1) {
+        log(config, &format!("enable proxy_ndp on {name} failed: {err}"));
+    }
+    let public_s = public.to_string();
+    let output = find_command(&["/system/bin/ip", "/vendor/bin/ip", "ip"]).and_then(|ip| {
+        Command::new(ip)
+            .args(["-6", "neigh", "add", "proxy", &public_s, "dev", name])
+            .output()
+            .ok()
+    });
+    if output.as_ref().is_some_and(|o| !o.status.success()) {
+        // Adding an already-present proxy entry is not an error.
+        let shown = find_command(&["/system/bin/ip", "/vendor/bin/ip", "ip"]).and_then(|ip| {
+            Command::new(ip)
+                .args(["-6", "neigh", "show", "proxy", "dev", name])
+                .output()
+                .ok()
+        });
+        let exists = shown
+            .as_ref()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&public_s))
+            .unwrap_or(false);
+        if !exists {
+            log(config, &format!("add proxy NDP for {name} failed"));
+        }
+    }
+}
+
+fn clear_proxy_ndp(config: &Config, name: &str, entry: &Entry) {
+    let Some(original) = entry.proxy_ndp else {
+        return;
+    };
+    if interface_is_ethernet(name) {
+        let ip = find_command(&["/system/bin/ip", "/vendor/bin/ip", "ip"]);
+        for saved in &entry.addresses {
+            let Ok(address) = parse_cidr(saved) else {
+                continue;
+            };
+            if let Some(ip) = &ip {
+                let _ = Command::new(ip)
+                    .args([
+                        "-6",
+                        "neigh",
+                        "del",
+                        "proxy",
+                        &address.to_string(),
+                        "dev",
+                        name,
+                    ])
+                    .output();
+            }
+        }
+        if let Err(err) = write_u8(&proxy_ndp_path(name), original) {
+            log(
+                config,
+                &format!("restore proxy_ndp on {name} failed: {err}"),
+            );
+        }
+    }
 }
 
 fn targets_config(config: &Config) -> bool {
@@ -603,27 +768,59 @@ fn apply_locked(config: &Config, proc: &[Addr], state: &mut State) -> Result<()>
             }
             if !public_before.is_empty() && state.entries[i].addresses != public_before {
                 // A new network prefix won; the current public addresses are
-                // the correct rollback target, not obsolete prefixes.
+                // the correct rollback/NAT target, not obsolete prefixes.
                 state.entries[i].addresses = public_before.clone();
                 save_state(config, state)?;
             }
         } else {
+            if public_before.is_empty() {
+                // IPv4-only or not yet addressed: no public IPv6 to hide.
+                continue;
+            }
             let entry = Entry {
                 interface: name.clone(),
                 ifindex,
                 autoconf: read_autoconf(name).unwrap_or(1),
                 addresses: public_before.clone(),
+                proxy_ndp: None,
             };
             state.entries.push(entry);
             // Persist rollback information before any modification.
             save_state(config, state)?;
         }
 
-        if let Err(err) = ensure_ula(config, name, ifindex) {
-            log(config, &format!("{name}: {err}"));
-            failed.push(err);
+        let Some(i) = state.entries.iter().position(|e| e.interface == *name) else {
             continue;
+        };
+        let public_addr = state.entries[i]
+            .addresses
+            .iter()
+            .find_map(|s| parse_cidr(s).ok());
+        let Some(public_addr) = public_addr else {
+            log(config, &format!("{name}: no saved public IPv6; skipped"));
+            continue;
+        };
+
+        let ula = match ensure_ula(config, name, ifindex, public_addr) {
+            Ok(ula) => ula,
+            Err(err) => {
+                log(config, &format!("{name}: {err}"));
+                failed.push(err);
+                continue;
+            }
+        };
+        if let Err(err) = nat66::ensure_interface(config, ifindex, ula, public_addr) {
+            // Never fail the guard by restoring the public address: ULA-only
+            // is the safe fallback (it still prevents WebRTC IPv6 leaks), and
+            // the next reconcile retries NAT66 when possible.
+            log(
+                config,
+                &format!("{name}: NAT66 unavailable, keeping ULA-only: {err}"),
+            );
         }
+        // Update the NAT66 map before removing an older derived ULA, so a
+        // prefix change never leaves a gap without a translated source.
+        remove_our_ulas(config, name, ifindex, Some(ula));
         if let Err(err) = write_autoconf(name, 0) {
             log(config, &err);
             failed.push(err);
@@ -663,6 +860,13 @@ fn apply_locked(config: &Config, proc: &[Addr], state: &mut State) -> Result<()>
             let msg = format!("public IPv6 remains on {name}: {}", sample.join(", "));
             log(config, &msg);
             failed.push(msg);
+        } else if let Some(pos) = state.entries.iter().position(|e| e.interface == *name) {
+            let mut entry = state.entries[pos].clone();
+            set_proxy_ndp(config, name, public_addr, &mut entry, state);
+            if let Some(slot) = state.entries.iter_mut().find(|e| e.interface == *name) {
+                slot.proxy_ndp = entry.proxy_ndp;
+            }
+            save_state(config, state)?;
         }
     }
     save_state(config, state)?;
@@ -675,6 +879,7 @@ fn apply_locked(config: &Config, proc: &[Addr], state: &mut State) -> Result<()>
 
 fn restore_locked(config: &Config) -> Result<()> {
     if !state_path(config).exists() {
+        nat66::cleanup_all();
         return Ok(());
     }
     let mut state = load_state(config)?;
@@ -691,6 +896,7 @@ fn restore_locked(config: &Config) -> Result<()> {
                 return Err(format!("remove IPv6 guard state failed: {err}"));
             }
         }
+        nat66::cleanup_all();
         log(config, "all interfaces restored; guard state cleared");
         Ok(())
     } else {
@@ -730,8 +936,16 @@ pub(crate) fn reconcile(config: &Config) -> Result<()> {
     let mut state = load_state(config)?;
     let mut anomaly = state.entries.is_empty();
     for entry in &state.entries {
+        let Some(public) = entry.addresses.first().and_then(|s| parse_cidr(s).ok()) else {
+            anomaly = true;
+            continue;
+        };
+        let Some(ula) = ula_for(entry.ifindex, public) else {
+            anomaly = true;
+            continue;
+        };
         if sys_ifindex(&entry.interface) != Some(entry.ifindex)
-            || own_ula(&proc, &entry.interface, entry.ifindex).is_none_or(|a| a.tentative())
+            || own_ula(&proc, &entry.interface, entry.ifindex, ula).is_none_or(|a| a.tentative())
             || !public_on(&proc, &entry.interface, entry.ifindex).is_empty()
         {
             anomaly = true;
@@ -826,7 +1040,8 @@ mod tests {
         assert!(!is_ula(a[0].address));
         assert!(is_ula(a[1].address));
         assert_eq!(public_on(&a, "rmnet_data4", 31).len(), 1);
-        assert!(own_ula(&a, "rmnet_data4", 31).is_some());
+        let ula: Ipv6Addr = "fd7a:686f:6e6b:1f::2".parse().unwrap();
+        assert!(own_ula(&a, "rmnet_data4", 31, ula).is_some());
         assert!(a[2].tentative());
         assert_eq!(a[0].cidr(), "2409:8929:c35:5a0::1/64");
     }
@@ -860,13 +1075,20 @@ mod tests {
         assert!(parse_cidr("not-v6/64").is_err());
     }
     #[test]
-    fn ula_is_unique_per_interface_index() {
-        let a = ula_for(31).unwrap();
+    fn ula_is_unique_and_checksum_neutral() {
+        let public: Ipv6Addr = "2409:8929:c35:5a0::1234".parse().unwrap();
+        let other: Ipv6Addr = "2409:8929:c35:5a0::5678".parse().unwrap();
+        let a = ula_for(31, public).unwrap();
         assert!(is_ula(a));
-        assert_ne!(a, ula_for(32).unwrap());
+        assert_ne!(a, ula_for(32, public).unwrap());
+        assert_ne!(a, ula_for(31, other).unwrap());
         assert_eq!(a.segments()[0..3], ULA_PREFIX);
-        assert_eq!(ula_for(0), None);
-        assert_eq!(ula_for(65536), None);
+        assert_eq!(a.segments()[3], 31);
+        assert_eq!(sum16(a) % 65535, sum16(public) % 65535);
+        assert_eq!(ula_for(0, public), None);
+        assert_eq!(ula_for(65536, public), None);
+        let b = ula_for(31, other).unwrap();
+        assert_eq!(sum16(b) % 65535, sum16(other) % 65535);
     }
     #[test]
     fn state_round_trip_keeps_rollback_metadata() {
@@ -876,6 +1098,7 @@ mod tests {
                 ifindex: 31,
                 autoconf: 1,
                 addresses: vec!["2409:8929:c35:5a0::1".into()],
+                proxy_ndp: Some(0),
             }],
             ignored: vec![("rmnet_data1".into(), 27)],
         };
